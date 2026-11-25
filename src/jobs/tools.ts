@@ -32,6 +32,8 @@ function jobFrom(ctx: any): { job: Job; suspend: Suspend; resumed: boolean; answ
 
 // Returns a suspend promise if the tool must stop, otherwise null.
 function checkGates(job: Job, suspend: Suspend, tool: string, connector: ConnectorName) {
+  // Belt and braces: the run is aborted on cancel, but never touch connectors for a cancelled job.
+  if (job.state === 'Cancelled') throw new Error('This job was cancelled. Stop now.');
   if (job.pauseRequested) {
     return suspend({ kind: 'paused', reason: 'Paused by request from outside the job.' });
   }

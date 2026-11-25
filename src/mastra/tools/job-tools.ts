@@ -35,3 +35,39 @@ export const listJobsTool = createTool({
     viewJobsAt: JOBS_UI_URL,
   }),
 });
+
+// Chat agent -> Jobs Executor: pause a running job. Uses the interrupt path, so the job pauses
+// at its next tool call and can be resumed from the jobs UI.
+export const pauseJobTool = createTool({
+  id: 'pause_job',
+  description:
+    'Pause a running background job. It pauses at its next step and keeps its progress; it can be resumed later from the jobs page.',
+  inputSchema: z.object({ jobId: z.string().describe('The job id, e.g. job-1a2b3c4d.') }),
+  execute: async ({ jobId }) => {
+    const job = jobExecutor.getJob(jobId);
+    if (!job) return { ok: false, error: `No job with id ${jobId}. Use list_jobs to find it.` };
+    if (job.state !== 'Running') return { ok: false, error: `Job ${jobId} is ${job.state}, so it can't be paused.` };
+    jobExecutor.pauseJob(jobId);
+    return { ok: true, jobId, note: 'The job will pause at its next step.', viewJobsAt: JOBS_UI_URL };
+  },
+});
+
+// Chat agent -> Jobs Executor: cancel a job for good.
+export const cancelJobTool = createTool({
+  id: 'cancel_job',
+  description:
+    'Cancel a running or paused background job permanently. It stops immediately and cannot be resumed. Emails already processed stay as they are.',
+  inputSchema: z.object({
+    jobId: z.string().describe('The job id, e.g. job-1a2b3c4d.'),
+    reason: z.string().optional().describe("Why the user cancelled it, in a few words."),
+  }),
+  execute: async ({ jobId, reason }) => {
+    try {
+      jobExecutor.cancelJob(jobId, reason ? `Cancelled by user: ${reason}` : 'Cancelled by user');
+      const job = jobExecutor.getJob(jobId)!;
+      return { ok: true, jobId, processedBeforeCancel: job.processed, total: job.total };
+    } catch (e: any) {
+      return { ok: false, error: `${e.message}. Use list_jobs to check job ids and states.` };
+    }
+  },
+});

@@ -44,11 +44,11 @@ export type InterruptPayload =
   | Omit<ClarificationNeeded, 'jobId'>
   | Omit<PauseRequested, 'jobId'>;
 
-export type JobState = 'Running' | 'Paused' | 'Completed' | 'Failed';
+export type JobState = 'Running' | 'Paused' | 'Completed' | 'Failed' | 'Cancelled';
 
 export interface JobEvent {
   at: string;
-  type: 'created' | 'progress' | 'interrupt' | 'resumed' | 'pause-requested' | 'restarted' | 'completed' | 'failed';
+  type: 'created' | 'progress' | 'interrupt' | 'resumed' | 'pause-requested' | 'restarted' | 'completed' | 'failed' | 'cancelled';
   message: string;
 }
 
@@ -74,6 +74,8 @@ export interface Job {
   // set by next_email when there is nothing left to process
   queueDrained: boolean;
   processedAtLastRestart: number;
+  // aborts the current agent run (used by cancelJob)
+  abort: AbortController | null;
 }
 
 const JOB_AGENT_ID = 'jobAgent';
@@ -113,6 +115,7 @@ class JobExecutor {
       restarts: 0,
       queueDrained: false,
       processedAtLastRestart: 0,
+      abort: null,
     };
     this.jobs.set(id, job);
     this.log(job, 'created', `Job created: ${scope.prompt}`);
@@ -127,6 +130,22 @@ class JobExecutor {
     if (job.state !== 'Running') return;
     job.pauseRequested = true;
     this.log(job, 'pause-requested', 'Pause requested; the job will pause at its next tool call');
+  }
+
+  // Stops a job for good. A running job's agent run is aborted immediately; a paused job is
+  // simply marked Cancelled (its suspended run is never resumed).
+  cancelJob(id: JobId, reason = 'Cancelled by request') {
+    const job = this.mustGet(id);
+    if (job.state === 'Completed' || job.state === 'Failed' || job.state === 'Cancelled') {
+      throw new Error(`Job ${id} is already ${job.state}`);
+    }
+    job.state = 'Cancelled';
+    job.completedAt = new Date().toISOString();
+    job.interrupt = null;
+    job.pauseRequested = false;
+    job.abort?.abort(new Error(reason));
+    job.abort = null;
+    this.log(job, 'cancelled', reason);
   }
 
   // Continues a Paused job. `answer` is used for clarifications; for permission and pause
@@ -189,8 +208,11 @@ class JobExecutor {
   }
 
   private runOptions(job: Job) {
+    // A fresh controller per run, so cancelJob can stop whichever run is current.
+    job.abort = new AbortController();
     return {
       maxSteps: MAX_STEPS,
+      abortSignal: job.abort.signal,
       // One thread per job; tools find their job from the threadId.
       memory: { thread: job.id, resource: job.tenantId },
     };
@@ -199,6 +221,8 @@ class JobExecutor {
   private async drive(job: Job, run: Promise<any>) {
     try {
       const out = await run;
+      // A cancelled job ignores whatever its aborted run returns: no restart, no completion.
+      if (job.state === 'Cancelled') return;
       if (out.runId) job.runId = out.runId;
 
       if (out.finishReason === 'suspended') {
@@ -238,6 +262,7 @@ class JobExecutor {
       if (job.total) job.progress = Math.max(job.progress, job.processed / job.total);
       this.log(job, 'completed', `Completed (finish reason: ${out.finishReason})`);
     } catch (e: any) {
+      if (job.state === 'Cancelled') return;
       const message = e?.message ?? String(e);
       // Progress lives in the job record and the tools work off a queue, so a failed run
       // (e.g. a malformed tool call from the model) can safely restart as a fresh run.

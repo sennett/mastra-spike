@@ -61,6 +61,18 @@ export const jobRoutes = [
     },
   }),
 
+  registerApiRoute('/jobs-executor/jobs/:id/cancel', {
+    method: 'POST',
+    handler: async (c) => {
+      try {
+        jobExecutor.cancelJob(c.req.param('id'), 'Cancelled from the jobs page');
+        return c.json({ ok: true });
+      } catch (e: any) {
+        return c.json({ error: e.message }, 400);
+      }
+    },
+  }),
+
   registerApiRoute('/jobs-executor/jobs/:id/resume', {
     method: 'POST',
     handler: async (c) => {

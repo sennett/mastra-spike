@@ -1,7 +1,7 @@
 import { Agent } from '@mastra/core/agent';
 import { askUserTool, webFetchTool } from '@mastra/core/tools';
 import { Memory } from '@mastra/memory';
-import { createJobTool, listJobsTool } from '../tools/job-tools';
+import { cancelJobTool, createJobTool, listJobsTool, pauseJobTool } from '../tools/job-tools';
 
 // The chat surface: scopes jobs with the user and hands them to the Jobs Executor.
 //
@@ -19,7 +19,7 @@ export const agent = new Agent({
       'How are my jobs doing?',
     ],
   },
-  instructions: `You are a helpful assistant. For long-running work on the user's Gmail inbox (triage, archiving, summarising), call create_job. If the user has already said what to archive and what to keep, call it straight away; only ask first if the scope is genuinely unclear. Then tell the user the job id and the viewJobsAt URL. Use list_jobs to report on jobs. Keep replies short.`,
+  instructions: `You are a helpful assistant. For long-running work on the user's Gmail inbox (triage, archiving, summarising), call create_job. If the user has already said what to archive and what to keep, call it straight away; only ask first if the scope is genuinely unclear. Then tell the user the job id and the viewJobsAt URL. Use list_jobs to report on jobs. Use pause_job to pause a running job (it can be resumed later from the jobs page) and cancel_job to stop one permanently. If it's unclear which job the user means, call list_jobs and ask; if they clearly name it, or there is only one active job, act straight away. Keep replies short.`,
   model: 'groq/openai/gpt-oss-120b',
   defaultOptions: {
     maxSteps: 10,
@@ -39,5 +39,7 @@ export const agent = new Agent({
     web_fetch: webFetchTool,
     create_job: createJobTool,
     list_jobs: listJobsTool,
+    pause_job: pauseJobTool,
+    cancel_job: cancelJobTool,
   },
 });

@@ -29,7 +29,7 @@ export const JOBS_UI_HTML = /* html */ `<!doctype html>
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   button:disabled { opacity:.5; cursor:default; }
   .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid currentColor; }
-  .Running { color:var(--accent); } .Paused { color:var(--warn); } .Completed { color:var(--ok); } .Failed { color:var(--bad); }
+  .Running { color:var(--accent); } .Paused { color:var(--warn); } .Completed { color:var(--ok); } .Failed { color:var(--bad); } .Cancelled { color:var(--muted); }
   .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:8px 0; }
   .bar > div { height:100%; background:var(--accent); transition: width .4s; }
   .interrupt { background:var(--warnbg); border:1px solid var(--warn); border-radius:8px; padding:10px; margin:8px 0; }
@@ -102,7 +102,8 @@ function render(s) {
     '<div class="card"><div class="job-head"><div><b>' + esc(j.id) + '</b> <span class="pill ' + j.state + '">' + j.state + '</span>' +
     (j.pauseRequested && j.state === 'Running' ? ' <span class="muted small">pausing at next tool call…</span>' : '') +
     '<div class="muted small">' + esc(j.prompt) + '</div></div>' +
-    (j.state === 'Running' ? '<button data-act="pause" data-id="' + j.id + '"' + (j.pauseRequested ? ' disabled' : '') + '>Pause</button>' : '') + '</div>' +
+    '<div class="row">' + (j.state === 'Running' ? '<button data-act="pause" data-id="' + j.id + '"' + (j.pauseRequested ? ' disabled' : '') + '>Pause</button>' : '') +
+    (j.state === 'Running' || j.state === 'Paused' ? '<button data-act="cancel" data-id="' + j.id + '">Cancel</button>' : '') + '</div></div>' +
     '<div class="bar"><div style="width:' + Math.round(j.progress * 100) + '%"></div></div>' +
     '<div class="small muted">' + j.processed + ' / ' + j.total + ' emails · started ' + time(j.createdAt) + (j.completedAt ? ' · finished ' + time(j.completedAt) : '') + '</div>' +
     interruptBox(j) +
@@ -137,6 +138,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-act]'); if (!b) return;
   const { act, id, c } = b.dataset;
   if (act === 'pause') return post('/jobs-executor/jobs/' + id + '/pause');
+  if (act === 'cancel') { if (!confirm('Cancel ' + id + '? It cannot be resumed.')) return; return post('/jobs-executor/jobs/' + id + '/cancel'); }
   if (act === 'resume') return post('/jobs-executor/jobs/' + id + '/resume');
   if (act === 'grant' || act === 'revoke') return post('/jobs-executor/connectors/' + c + '/' + act);
   if (act === 'grant-resume') { await post('/jobs-executor/connectors/' + c + '/grant'); return post('/jobs-executor/jobs/' + id + '/resume'); }
