@@ -9,14 +9,20 @@ import {
   SensitiveDataFilter,
 } from '@mastra/observability';
 import { agent } from './agents/agent';
+import { jobAgent } from './agents/job-agent';
+import { jobExecutor } from '../jobs/executor';
+import { jobRoutes } from '../jobs/routes';
 import { startScheduleTool, stopScheduleTool } from './tools/schedule-tools';
 
 export const mastra = new Mastra({
   bundler: {
     externals: ['@duckdb/node-bindings'],
   },
-  agents: { agent },
+  agents: { agent, jobAgent },
   tools: { startScheduleTool, stopScheduleTool },
+  server: {
+    apiRoutes: jobRoutes,
+  },
   storage: new MastraCompositeStore({
     id: 'composite-storage',
     default: new LibSQLStore({
@@ -38,3 +44,6 @@ export const mastra = new Mastra({
     },
   }),
 });
+
+// The Jobs Executor runs job-agent runs in this process, so it needs the Mastra instance.
+jobExecutor.attach(mastra);

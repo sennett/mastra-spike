@@ -16,7 +16,7 @@ This starter provides you with a general-purpose Mastra agent that can research 
 
 ## Get started
 
-Set your `ANTHROPIC_API_KEY` in `.env` or in your environment, then run:
+Set your `GROQ_API_KEY` in `.env` or in your environment, then run:
 
 ```shell
 npm run dev
