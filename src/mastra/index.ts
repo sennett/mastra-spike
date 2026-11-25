@@ -10,6 +10,7 @@ import {
 } from '@mastra/observability';
 import { agent } from './agents/agent';
 import { jobAgent } from './agents/job-agent';
+import { overlapAgent } from './agents/overlap-agent';
 import { jobExecutor } from '../jobs/executor';
 import { jobRoutes } from '../jobs/routes';
 import { startScheduleTool, stopScheduleTool } from './tools/schedule-tools';
@@ -18,7 +19,7 @@ export const mastra = new Mastra({
   bundler: {
     externals: ['@duckdb/node-bindings'],
   },
-  agents: { agent, jobAgent },
+  agents: { agent, jobAgent, overlapAgent },
   tools: { startScheduleTool, stopScheduleTool },
   server: {
     apiRoutes: jobRoutes,

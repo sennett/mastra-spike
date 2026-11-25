@@ -29,7 +29,7 @@ export const JOBS_UI_HTML = /* html */ `<!doctype html>
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   button:disabled { opacity:.5; cursor:default; }
   .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid currentColor; }
-  .Running { color:var(--accent); } .Paused { color:var(--warn); } .Completed { color:var(--ok); } .Failed { color:var(--bad); } .Cancelled { color:var(--muted); }
+  .Running, .Starting { color:var(--accent); } .Paused { color:var(--warn); } .Completed { color:var(--ok); } .Failed { color:var(--bad); } .Cancelled { color:var(--muted); }
   .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:8px 0; }
   .bar > div { height:100%; background:var(--accent); transition: width .4s; }
   .interrupt { background:var(--warnbg); border:1px solid var(--warn); border-radius:8px; padding:10px; margin:8px 0; }
@@ -92,6 +92,16 @@ function interruptBox(job) {
       '<div class="row" style="margin-top:6px"><input type="text" id="ans-' + job.id + '" placeholder="Your answer" value="' + esc(drafts[job.id] || '') + '">' +
       '<button class="primary" data-act="answer" data-id="' + job.id + '">Answer &amp; resume</button></div></div>';
   }
+  if (i.kind === 'overlap') {
+    return '<div class="interrupt"><b>Possible duplicate — not started</b><br>' + esc(i.reason) + '<ul style="margin-top:6px">' +
+      i.overlaps.map((o) => '<li><b>' + esc(o.jobId) + '</b> <span class="pill ' + o.state + '">' + o.state + '</span> ' + o.processed + '/' + o.total +
+        '<br><span class="muted small">' + esc(o.prompt) + '</span><br><span class="small">Conflicts on: ' + esc(o.conflicts.join('; ')) + '</span>' +
+        (o.pendingQuestion ? '<br><span class="small">Waiting on your answer: ' + esc(o.pendingQuestion) + '</span>' : '') +
+        '<br><i class="small">' + esc(o.why) + '</i></li>').join('') + '</ul>' +
+      '<div class="row" style="margin-top:6px"><button class="primary" data-act="overlap" data-choice="abort" data-id="' + job.id + '">Don&#39;t start this job</button>' +
+      '<button data-act="overlap" data-choice="replace" data-id="' + job.id + '">Replace the active job' + (i.overlaps.length > 1 ? 's' : '') + '</button>' +
+      '<button data-act="overlap" data-choice="run-both" data-id="' + job.id + '">Run both</button></div></div>';
+  }
   return '<div class="interrupt"><b>Paused</b> · ' + esc(i.reason) +
     '<div class="row" style="margin-top:6px"><button class="primary" data-act="resume" data-id="' + job.id + '">Resume</button></div></div>';
 }
@@ -103,7 +113,7 @@ function render(s) {
     (j.pauseRequested && j.state === 'Running' ? ' <span class="muted small">pausing at next tool call…</span>' : '') +
     '<div class="muted small">' + esc(j.prompt) + '</div></div>' +
     '<div class="row">' + (j.state === 'Running' ? '<button data-act="pause" data-id="' + j.id + '"' + (j.pauseRequested ? ' disabled' : '') + '>Pause</button>' : '') +
-    (j.state === 'Running' || j.state === 'Paused' ? '<button data-act="cancel" data-id="' + j.id + '">Cancel</button>' : '') + '</div></div>' +
+    (j.state === 'Starting' || j.state === 'Running' || j.state === 'Paused' ? '<button data-act="cancel" data-id="' + j.id + '">Cancel</button>' : '') + '</div></div>' +
     '<div class="bar"><div style="width:' + Math.round(j.progress * 100) + '%"></div></div>' +
     '<div class="small muted">' + j.processed + ' / ' + j.total + ' emails · started ' + time(j.createdAt) + (j.completedAt ? ' · finished ' + time(j.completedAt) : '') + '</div>' +
     interruptBox(j) +
@@ -139,6 +149,11 @@ document.addEventListener('click', async (e) => {
   const { act, id, c } = b.dataset;
   if (act === 'pause') return post('/jobs-executor/jobs/' + id + '/pause');
   if (act === 'cancel') { if (!confirm('Cancel ' + id + '? It cannot be resumed.')) return; return post('/jobs-executor/jobs/' + id + '/cancel'); }
+  if (act === 'overlap') {
+    const choice = b.dataset.choice;
+    if (choice === 'replace' && !confirm('Cancel the overlapping job(s) and start ' + id + '? Work they already did stays done.')) return;
+    return post('/jobs-executor/jobs/' + id + '/resolve-overlap', { choice });
+  }
   if (act === 'resume') return post('/jobs-executor/jobs/' + id + '/resume');
   if (act === 'grant' || act === 'revoke') return post('/jobs-executor/connectors/' + c + '/' + act);
   if (act === 'grant-resume') { await post('/jobs-executor/connectors/' + c + '/grant'); return post('/jobs-executor/jobs/' + id + '/resume'); }

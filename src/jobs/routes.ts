@@ -3,7 +3,7 @@
 
 import { registerApiRoute } from '@mastra/core/server';
 import { CONNECTORS, drive, gmail, tokenStore, type ConnectorName } from './connectors';
-import { jobExecutor, publicJob, type Interruption } from './executor';
+import { jobExecutor, publicJob, type Interruption, type OverlapChoice } from './executor';
 import { DEMO_TENANT } from '../mastra/tools/job-tools';
 import { JOBS_UI_HTML } from './ui';
 
@@ -44,8 +44,8 @@ export const jobRoutes = [
       const { prompt } = await c.req.json<{ prompt?: string }>();
       if (!prompt) return c.json({ error: 'prompt is required' }, 400);
       const total = gmail.listInbox(DEMO_TENANT).length;
-      const jobId = jobExecutor.createJob({ prompt, tenantId: DEMO_TENANT }, total);
-      return c.json({ jobId });
+      const jobId = await jobExecutor.createJob({ prompt, tenantId: DEMO_TENANT }, total);
+      return c.json({ jobId, interrupt: jobExecutor.getJob(jobId)?.interrupt ?? null });
     },
   }),
 
@@ -67,6 +67,21 @@ export const jobRoutes = [
       try {
         jobExecutor.cancelJob(c.req.param('id'), 'Cancelled from the jobs page');
         return c.json({ ok: true });
+      } catch (e: any) {
+        return c.json({ error: e.message }, 400);
+      }
+    },
+  }),
+
+  registerApiRoute('/jobs-executor/jobs/:id/resolve-overlap', {
+    method: 'POST',
+    handler: async (c) => {
+      const { choice } = await c.req.json<{ choice?: OverlapChoice }>().catch(() => ({}) as { choice?: OverlapChoice });
+      if (!choice || !['abort', 'replace', 'run-both'].includes(choice)) {
+        return c.json({ error: "choice must be 'abort', 'replace' or 'run-both'" }, 400);
+      }
+      try {
+        return c.json({ ok: true, ...jobExecutor.resolveOverlap(c.req.param('id'), choice) });
       } catch (e: any) {
         return c.json({ error: e.message }, 400);
       }
