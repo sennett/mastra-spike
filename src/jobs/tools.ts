@@ -70,7 +70,22 @@ export const nextEmailTool = createTool({
     const next = gmail.listInbox(job.tenantId).find((e) => !job.processedIds.includes(e.id));
     if (!next) {
       job.queueDrained = true;
-      return { done: true, processed: job.processed, note: 'Inbox finished. Reply with a short final summary.' };
+      // The model's context has been trimmed by ToolCallFilter, so it can't remember earlier
+      // emails. Hand it the facts from the job record to summarise from.
+      const done = job.processedIds.map((id) => gmail.get(job.tenantId, id)!).filter(Boolean);
+      const archived = done.filter((e) => e.archived);
+      const kept = done.filter((e) => !e.archived);
+      return {
+        done: true,
+        processed: job.processed,
+        archivedCount: archived.length,
+        keptCount: kept.length,
+        kept: kept.map((e) => `${e.subject} (${e.from})`),
+        archived: archived.map((e) => e.subject),
+        userDecisions: job.events
+          .filter((e) => e.type === 'resumed' && e.message.startsWith('Resumed with answer'))
+          .map((e) => e.message.replace('Resumed with answer: ', '')),
+      };
     }
     return {
       done: false,
