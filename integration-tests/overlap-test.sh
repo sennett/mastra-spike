@@ -1,0 +1,38 @@
+# Overlap via chat: a similar job worded differently makes the agent ask what to do; the script
+# only answers when it asks. "abort" drops the new job; on a second try "run-both" starts it.
+. "$(dirname "$0")/lib.sh"
+
+# Test config: the smallest inbox and shortest sleep that still prove the point.
+# - 1 email: these tests only need jobs to be active while the chat turns happen, not to make
+#   progress.
+# - 60s tool sleep: keeps each job active for the whole script while it makes only a couple of
+#   model calls (no tokens spent while it sleeps). run.sh cancels whatever is left at the end.
+EMAILS='["msg-001"]'
+LATENCY_MS=60000
+
+setup_inbox "$EMAILS" "$LATENCY_MS"
+
+echo "== 1. start the first job"
+chat "Triage my inbox: archive newsletters and promotions, keep the rest."
+expect_tool create_job
+FIRST=$(newest_job); expect_state "$FIRST" Running
+
+echo "== 2. ask for a similar job in different words"
+chat "Can you clean up my email? Get rid of marketing junk and keep anything important."
+expect_question
+SECOND=$(newest_job); expect_state "$SECOND" Paused
+
+echo "== 3. the user says don't start it"
+answer abort
+expect_state "$SECOND" Cancelled
+expect_state "$FIRST" Running
+
+echo "== 4. ask again, then run it anyway"
+chat "Start another job to tidy my inbox: archive promos, keep personal mail."
+expect_question
+THIRD=$(newest_job)
+answer run-both
+expect_state "$THIRD" Running
+expect_state "$FIRST" Running
+
+finish

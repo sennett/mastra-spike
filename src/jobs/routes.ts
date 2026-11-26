@@ -2,7 +2,7 @@
 // Custom routes can't live under /api (reserved for Mastra), so they sit under /jobs-executor.
 
 import { registerApiRoute } from '@mastra/core/server';
-import { CONNECTORS, drive, gmail, tokenStore, type ConnectorName } from './connectors';
+import { CONNECTORS, drive, gmail, simulation, tokenStore, type ConnectorName, type InboxSpec } from './connectors';
 import { jobExecutor, publicJob, type Interruption, type OverlapChoice } from './executor';
 import { DEMO_TENANT } from '../mastra/tools/job-tools';
 import { JOBS_UI_HTML } from './ui';
@@ -31,7 +31,12 @@ export const jobRoutes = [
         tenantId: DEMO_TENANT,
         jobs: jobExecutor.getJobs(DEMO_TENANT).map(publicJob),
         connectors: tokenStore.status(DEMO_TENANT),
-        inbox: { total: all.length, archived: all.filter((e) => e.archived).length },
+        inbox: {
+          total: all.length,
+          archived: all.filter((e) => e.archived).length,
+          emails: all.map((e) => ({ id: e.id, archived: e.archived })),
+          toolLatencyMs: simulation.latencyMs(DEMO_TENANT),
+        },
         digest: drive.digest(DEMO_TENANT),
         interrupts: interruptFeed,
       });
@@ -115,14 +120,23 @@ export const jobRoutes = [
     },
   }),
 
-  // Resets the fake inbox, Drive digest and tokens (jobs are kept).
+  // Resets the fake inbox, Drive digest, tokens and tool sleep (jobs are kept). With no body it
+  // restores the manual defaults (10 emails, 20s per tool call). Integration tests pass
+  // { emails: ['msg-001', ...] | 'all', latencyMs } for the smallest setup that proves their point.
   registerApiRoute('/jobs-executor/reset', {
     method: 'POST',
     handler: async (c) => {
-      gmail.reset(DEMO_TENANT);
+      const body = await c.req.json<{ emails?: InboxSpec; latencyMs?: number }>().catch(() => ({}) as { emails?: InboxSpec; latencyMs?: number });
+      try {
+        gmail.reset(DEMO_TENANT, body.emails);
+      } catch (e: any) {
+        return c.json({ error: e.message }, 400);
+      }
       drive.reset(DEMO_TENANT);
       tokenStore.reset(DEMO_TENANT);
-      return c.json({ ok: true });
+      simulation.reset(DEMO_TENANT);
+      simulation.configure(DEMO_TENANT, { latencyMs: body.latencyMs });
+      return c.json({ ok: true, emails: gmail.all(DEMO_TENANT).length, toolLatencyMs: simulation.latencyMs(DEMO_TENANT) });
     },
   }),
 ];

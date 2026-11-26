@@ -7,7 +7,12 @@
   "scripts": {
     "dev": "mastra dev",
     "build": "mastra build",
-    "start": "mastra start"
+    "start": "mastra start",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "bash integration-tests/run.sh",
+    "typecheck": "tsc --noEmit",
+    "test:integration:quick": "bash integration-tests/run.sh --quick"
   },
   "keywords": [],
   "author": "",
@@ -27,6 +32,7 @@
   "devDependencies": {
     "@types/node": "latest",
     "mastra": "1.40.1",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "5.1.2"
   }
 }

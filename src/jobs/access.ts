@@ -22,11 +22,11 @@ export const TOOL_ACCESS: Record<string, ToolAccess> = {
 
 // A tool with no declaration is assumed to write to a resource of its own name: unknown tools are
 // treated as unsafe, but only conflict with jobs that use the same tool.
-export function accessFor(toolNames: string[]): ToolAccess {
+export function accessFor(toolNames: string[], table: Record<string, ToolAccess> = TOOL_ACCESS): ToolAccess {
   const reads = new Set<string>();
   const writes = new Set<string>();
   for (const name of toolNames) {
-    const a = TOOL_ACCESS[name] ?? { reads: [], writes: [`tool:${name}`] };
+    const a = table[name] ?? { reads: [], writes: [`tool:${name}`] };
     a.reads.forEach((r) => reads.add(r));
     a.writes.forEach((w) => writes.add(w));
   }

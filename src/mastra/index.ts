@@ -9,7 +9,7 @@ import {
   SensitiveDataFilter,
 } from '@mastra/observability';
 import { agent } from './agents/agent';
-import { jobAgent } from './agents/job-agent';
+import { inboxTriageAgent } from './agents/inbox-triage-agent';
 import { overlapAgent } from './agents/overlap-agent';
 import { jobExecutor } from '../jobs/executor';
 import { jobRoutes } from '../jobs/routes';
@@ -19,7 +19,7 @@ export const mastra = new Mastra({
   bundler: {
     externals: ['@duckdb/node-bindings'],
   },
-  agents: { agent, jobAgent, overlapAgent },
+  agents: { agent, inboxTriageAgent, overlapAgent },
   tools: { startScheduleTool, stopScheduleTool },
   server: {
     apiRoutes: jobRoutes,
@@ -46,5 +46,5 @@ export const mastra = new Mastra({
   }),
 });
 
-// The Jobs Executor runs job-agent runs in this process, so it needs the Mastra instance.
+// The Jobs Executor runs inboxTriageAgent runs in this process, so it needs the Mastra instance.
 jobExecutor.attach(mastra);

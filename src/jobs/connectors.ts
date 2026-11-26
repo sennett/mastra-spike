@@ -63,14 +63,28 @@ const SEED: Array<Omit<Email, 'id' | 'archived' | 'date'>> = [
 
 const inboxes = new Map<string, Email[]>();
 
-function seedInbox(): Email[] {
+const seedId = (i: number) => `msg-${String(i + 1).padStart(3, '0')}`;
+export const ALL_EMAIL_IDS = SEED.map((_, i) => seedId(i));
+
+// The default inbox for manual runs: 10 emails, a mix of bulk mail to archive, mail to keep, and
+// the two that need a user decision (msg-009 and msg-017). Pass 'all' to reset() for all 18, or
+// a list of ids for a test fixture.
+export const DEFAULT_INBOX_IDS = ['msg-001', 'msg-002', 'msg-003', 'msg-004', 'msg-005', 'msg-007', 'msg-008', 'msg-009', 'msg-011', 'msg-017'];
+
+export type InboxSpec = string[] | 'all';
+
+function seedInbox(spec: InboxSpec = DEFAULT_INBOX_IDS): Email[] {
+  const ids = spec === 'all' ? ALL_EMAIL_IDS : spec;
+  const unknown = ids.filter((id) => !ALL_EMAIL_IDS.includes(id));
+  if (unknown.length) throw new Error(`Unknown email ids: ${unknown.join(', ')}`);
+  if (!ids.length) throw new Error('The inbox needs at least one email');
   const now = Date.now();
   return SEED.map((e, i) => ({
     ...e,
-    id: `msg-${String(i + 1).padStart(3, '0')}`,
+    id: seedId(i),
     date: new Date(now - (SEED.length - i) * 36e5 * 7).toISOString().slice(0, 10),
     archived: false,
-  }));
+  })).filter((e) => ids.includes(e.id));
 }
 
 function inboxFor(tenantId: string) {
@@ -91,7 +105,7 @@ export const gmail = {
     return Boolean(e);
   },
   all: (tenantId: string) => inboxFor(tenantId),
-  reset: (tenantId: string) => void inboxes.set(tenantId, seedInbox()),
+  reset: (tenantId: string, spec?: InboxSpec) => void inboxes.set(tenantId, seedInbox(spec)),
 };
 
 // ---------- Fake Drive ----------
@@ -109,5 +123,23 @@ export const drive = {
   reset: (tenantId: string) => void drives.delete(tenantId),
 };
 
-// Simulates network latency of a real API call (and spaces out model calls a little).
-export const latency = (ms = 1200) => new Promise((r) => setTimeout(r, ms));
+// ---------- Simulated latency ----------
+
+// Every connector call sleeps, standing in for a slow external API. It makes manual jobs take a
+// while without using model tokens (tokens grow with the number of emails, not with time).
+// Integration tests set it per tenant to the smallest value that still proves their point.
+export const DEFAULT_LATENCY_MS = 20_000;
+const latencies = new Map<string, number>();
+
+export const simulation = {
+  latencyMs: (tenantId: string) => latencies.get(tenantId) ?? DEFAULT_LATENCY_MS,
+  configure: (tenantId: string, { latencyMs }: { latencyMs?: number }) => {
+    if (latencyMs !== undefined) latencies.set(tenantId, Math.max(0, latencyMs));
+  },
+  reset: (tenantId: string) => void latencies.delete(tenantId),
+};
+
+export const latency = (tenantId: string) => {
+  const ms = simulation.latencyMs(tenantId);
+  return ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve();
+};

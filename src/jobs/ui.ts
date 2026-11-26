@@ -128,7 +128,7 @@ function render(s) {
 
   $('feed').innerHTML = s.interrupts.length ? '<ul>' + s.interrupts.slice(0, 12).map((i) =>
     '<li>' + time(i.at) + ' <b>' + esc(i.jobId) + '</b> ' + esc(i.kind) + ': ' + esc(i.reason) + '</li>').join('') + '</ul>' : '<span class="muted">No interrupts yet.</span>';
-  $('inbox').innerHTML = s.inbox.total + ' emails · ' + s.inbox.archived + ' archived · ' + (s.inbox.total - s.inbox.archived) + ' in inbox';
+  $('inbox').innerHTML = s.inbox.total + ' emails · ' + s.inbox.archived + ' archived · ' + (s.inbox.total - s.inbox.archived) + ' in inbox · each tool call sleeps ' + (s.inbox.toolLatencyMs / 1000) + 's';
   $('digest').innerHTML = s.digest.length ? '<ul>' + s.digest.map((l) => '<li>' + esc(l) + '</li>').join('') + '</ul>' : '<span class="muted">Empty.</span>';
 }
 

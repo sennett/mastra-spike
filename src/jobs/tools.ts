@@ -1,4 +1,4 @@
-// Tools for the job agent. They work through the inbox as a queue, so the agent never needs to
+// Tools for the inbox triage agent (inboxTriageAgent). They work through the inbox as a queue, so the agent never needs to
 // remember earlier items: progress lives in the job record, not the model's context.
 //
 // Interrupts are tool suspensions. Each tool checks, in order:
@@ -68,7 +68,7 @@ export const nextEmailTool = createTool({
     const gate = checkGates(job, suspend, 'next_email', 'gmail');
     if (gate) return await gate;
 
-    await latency();
+    await latency(job.tenantId);
     const next = gmail.listInbox(job.tenantId).find((e) => !job.processedIds.includes(e.id));
     if (!next) {
       job.queueDrained = true;
@@ -117,7 +117,9 @@ export const processEmailTool = createTool({
     const email = gmail.get(job.tenantId, emailId);
     if (!email) return { ok: false, error: `No email with id ${emailId}` };
 
-    await latency();
+    await latency(job.tenantId);
+    // The sleep stands in for a slow API call; the job may have been cancelled meanwhile.
+    if (job.state === 'Cancelled') throw new Error('This job was cancelled. Stop now.');
     if (action === 'archive') gmail.archive(job.tenantId, emailId);
     else drive.appendToDigest(job.tenantId, `${email.date} | ${email.from} | ${summary}`);
 

@@ -1,5 +1,5 @@
 // Jobs Executor service, following the interface in aipa/messages-poc/README.md.
-// Each job is one long-running run of the `jobAgent`. Interrupts (missing connector permission,
+// Each job is one long-running run of the job agent (today `inboxTriageAgent`). Interrupts (missing connector permission,
 // clarification needed, external pause) are tool suspensions: the run stops with
 // finishReason 'suspended', the job becomes Paused, and listeners are notified.
 // resumeJob() continues the same run with agent.resumeGenerate().
@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ConnectorName } from './connectors';
-import { accessFor, conflicts, type ToolAccess } from './access';
+import { accessFor, conflicts, TOOL_ACCESS, type ToolAccess } from './access';
 
 export type TenantId = string;
 export type JobId = string;
@@ -104,18 +104,41 @@ export interface Job {
   abort: AbortController | null;
 }
 
-const JOB_AGENT_ID = 'jobAgent';
-const OVERLAP_AGENT_ID = 'overlapAgent';
-// A job held for an overlap is aborted if nobody answers within this time.
-const OVERLAP_HOLD_MS = 10 * 60_000;
 const OVERLAP_CHECK_TIMEOUT_MS = 20_000;
-const MAX_STEPS = 200;
-const MAX_RESTARTS = 5;
 
-class JobExecutor {
+export interface JobExecutorOptions {
+  // The agent that runs every job. Its tools decide what data a job reads and writes.
+  agentId: string;
+  // The agent that compares a new job's goal with active jobs' goals.
+  overlapAgentId?: string;
+  maxSteps?: number;
+  // Consecutive restarts allowed without progress before a job fails.
+  maxRestarts?: number;
+  // A job held for an overlap is aborted if nobody answers within this time.
+  overlapHoldMs?: number;
+  // What each tool reads and writes; tools not listed are treated as writers.
+  toolAccess?: Record<string, ToolAccess>;
+}
+
+export class JobExecutor {
   private mastra: Mastra | null = null;
   private jobs = new Map<JobId, Job>();
   private listeners = new Set<InterruptListener>();
+  private readonly agentId: string;
+  private readonly overlapAgentId: string;
+  private readonly maxSteps: number;
+  private readonly maxRestarts: number;
+  private readonly overlapHoldMs: number;
+  private readonly toolAccess: Record<string, ToolAccess>;
+
+  constructor(options: JobExecutorOptions) {
+    this.agentId = options.agentId;
+    this.overlapAgentId = options.overlapAgentId ?? 'overlapAgent';
+    this.maxSteps = options.maxSteps ?? 200;
+    this.maxRestarts = options.maxRestarts ?? 5;
+    this.overlapHoldMs = options.overlapHoldMs ?? 10 * 60_000;
+    this.toolAccess = options.toolAccess ?? TOOL_ACCESS;
+  }
 
   attach(mastra: Mastra) {
     this.mastra = mastra;
@@ -128,8 +151,8 @@ class JobExecutor {
   // 'overlap' interrupt, so the caller can ask the user straight away.
   async createJob(scope: JobScope, total: number): Promise<JobId> {
     const id = `job-${randomUUID().slice(0, 8)}`;
-    // Every job is run by jobAgent, so its access is whatever jobAgent's tools declare.
-    const access = accessFor(Object.keys(await this.agent().listTools()));
+    // Every job is run by the same agent, so its access is whatever that agent's tools declare.
+    const access = accessFor(Object.keys(await this.agent().listTools()), this.toolAccess);
     const job: Job = {
       id,
       prompt: scope.prompt,
@@ -169,9 +192,9 @@ class JobExecutor {
       // Don't hold a job forever if nobody answers.
       setTimeout(() => {
         if (job.state === 'Paused' && job.interrupt?.kind === 'overlap') {
-          this.cancelJob(id, `Not started: no answer to the overlap question within ${OVERLAP_HOLD_MS / 60_000} minutes`);
+          this.cancelJob(id, `Not started: no answer to the overlap question within ${this.overlapHoldMs / 60_000} minutes`);
         }
-      }, OVERLAP_HOLD_MS).unref?.();
+      }, this.overlapHoldMs).unref?.();
       return id;
     }
     this.startJob(job);
@@ -287,7 +310,7 @@ class JobExecutor {
 
   private agent() {
     if (!this.mastra) throw new Error('JobExecutor not attached to Mastra');
-    return this.mastra.getAgent(JOB_AGENT_ID);
+    return this.mastra.getAgent(this.agentId);
   }
 
   // Restarts are only limited when they make no progress: a model that stops early but keeps
@@ -295,7 +318,7 @@ class JobExecutor {
   private canRestart(job: Job) {
     if (job.processed > job.processedAtLastRestart) job.restarts = 0;
     job.processedAtLastRestart = job.processed;
-    return job.restarts < MAX_RESTARTS;
+    return job.restarts < this.maxRestarts;
   }
 
   private startJob(job: Job) {
@@ -335,7 +358,7 @@ class JobExecutor {
     ].join('\n');
 
     try {
-      const out = await this.mastra!.getAgent(OVERLAP_AGENT_ID).generate([{ role: 'user', content: message }], {
+      const out = await this.mastra!.getAgent(this.overlapAgentId).generate([{ role: 'user', content: message }], {
         abortSignal: AbortSignal.timeout(OVERLAP_CHECK_TIMEOUT_MS),
       });
       console.log(`[jobs] ${job.id} overlap agent replied: ${out.text}`);
@@ -378,7 +401,7 @@ class JobExecutor {
     // A fresh controller per run, so cancelJob can stop whichever run is current.
     job.abort = new AbortController();
     return {
-      maxSteps: MAX_STEPS,
+      maxSteps: this.maxSteps,
       abortSignal: job.abort.signal,
       // One thread per job; tools find their job from the threadId.
       memory: { thread: job.id, resource: job.tenantId },
@@ -403,7 +426,7 @@ class JobExecutor {
       if (!job.queueDrained) {
         if (this.canRestart(job)) {
           job.restarts++;
-          this.log(job, 'restarted', `Run ended before the inbox was finished; continuing (${job.restarts}/${MAX_RESTARTS})`);
+          this.log(job, 'restarted', `Run ended before the inbox was finished; continuing (${job.restarts}/${this.maxRestarts})`);
           this.startRun(job, `Job ${job.id}. Continue the task where it left off. Task: ${job.prompt}`);
           return;
         }
@@ -425,7 +448,7 @@ class JobExecutor {
       // (e.g. a malformed tool call from the model) can safely restart as a fresh run.
       if (this.canRestart(job)) {
         job.restarts++;
-        this.log(job, 'restarted', `Run failed (${message.slice(0, 160)}); restarting (${job.restarts}/${MAX_RESTARTS})`);
+        this.log(job, 'restarted', `Run failed (${message.slice(0, 160)}); restarting (${job.restarts}/${this.maxRestarts})`);
         this.startRun(job, `Job ${job.id}. Continue the task where it left off. Task: ${job.prompt}`);
         return;
       }
@@ -448,7 +471,7 @@ class JobExecutor {
 }
 
 // Single in-process instance shared by the chat agent's create_job tool, the job tools and the HTTP routes.
-export const jobExecutor = new JobExecutor();
+export const jobExecutor = new JobExecutor({ agentId: 'inboxTriageAgent' });
 
 // Strip internal fields for API responses.
 export function publicJob(job: Job) {

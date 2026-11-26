@@ -3,14 +3,15 @@ import { ToolCallFilter } from '@mastra/core/processors';
 import { Memory } from '@mastra/memory';
 import { jobTools } from '../../jobs/tools';
 
-// The job executor's agent: runs one long job per thread, separate from the chat agent.
+// The Jobs Executor's agent for inbox-triage jobs: runs one long job per thread, separate from
+// the chat agent. (Email-specific for now; to be decoupled from the generic job executor later.)
 // Kept deliberately small (short prompt, three tools) because Groq's free tier caps each
 // request at ~8k tokens. It uses a different model from the chat agent so the two draw on
 // separate per-model token-per-minute budgets. (gpt-oss-20b was tried first but intermittently
 // emitted malformed tool names that Groq rejects.)
-export const jobAgent = new Agent({
-  id: 'jobAgent',
-  name: 'Job Agent',
+export const inboxTriageAgent = new Agent({
+  id: 'inboxTriageAgent',
+  name: 'Inbox Triage Agent',
   description: 'Runs long-running background jobs (inbox triage) for the Jobs Executor.',
   instructions: `You run background inbox-triage jobs. Work through the inbox one email at a time:
 

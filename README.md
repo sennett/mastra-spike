@@ -32,6 +32,18 @@ Select **Agent** in Mastra Studio and try one of these prompts:
 
 The agent asks for approval before it changes files or runs commands. When it creates a schedule, it returns an ID that you can use to pause the schedule.
 
+## Tests
+
+```shell
+nvm use
+npm run typecheck
+npm test                  # unit tests (vitest), offline and fast
+npm run test:integration        # end-to-end scripts; needs `npm run dev` running and GROQ_API_KEY
+npm run test:integration:quick  # the chat-driven scripts only
+```
+
+See `integration-tests/README.md` for what the integration scripts cover.
+
 ## Workspace safety
 
 The local filesystem tools stay inside the `workspace/` directory, which resolves relative to the server's working directory (`src/mastra/public/workspace/` during `mastra dev`). Shell commands start in that directory, but `LocalSandbox` does not provide operating-system isolation by default. Review command approvals carefully, and do not expose this template through an unauthenticated public server.
