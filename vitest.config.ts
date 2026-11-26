@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
-    setupFiles: ['src/jobs/test-support/setup.ts'],
+    setupFiles: ['vitest.setup.ts'],
     restoreMocks: true,
   },
 });

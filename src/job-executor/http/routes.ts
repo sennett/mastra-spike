@@ -2,9 +2,9 @@
 // Custom routes can't live under /api (reserved for Mastra), so they sit under /jobs-executor.
 
 import { registerApiRoute } from '@mastra/core/server';
-import { CONNECTORS, drive, gmail, simulation, tokenStore, type ConnectorName, type InboxSpec } from './connectors';
-import { jobExecutor, publicJob, type Interruption, type OverlapChoice } from './executor';
-import { DEMO_TENANT } from '../mastra/tools/job-tools';
+import { CONNECTORS, drive, gmail, simulation, tokenStore, type ConnectorName, type InboxSpec } from '../connectors';
+import { jobExecutor, publicJob, type Interruption, type OverlapChoice } from '../executor';
+import { DEMO_TENANT } from '../tenant';
 import { JOBS_UI_HTML } from './ui';
 
 // Simulates the webhook the surface would receive: keep a feed of interrupts for the UI.

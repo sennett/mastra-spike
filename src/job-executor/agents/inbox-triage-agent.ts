@@ -1,7 +1,7 @@
 import { Agent } from '@mastra/core/agent';
 import { ToolCallFilter } from '@mastra/core/processors';
 import { Memory } from '@mastra/memory';
-import { jobTools } from '../../jobs/tools';
+import { jobTools } from '../tools';
 
 // The Jobs Executor's agent for inbox-triage jobs: runs one long job per thread, separate from
 // the chat agent. (Email-specific for now; to be decoupled from the generic job executor later.)

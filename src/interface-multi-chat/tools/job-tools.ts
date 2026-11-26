@@ -1,10 +1,9 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { gmail } from '../../jobs/connectors';
-import { jobExecutor, publicJob } from '../../jobs/executor';
+// The Job Executor is another domain: use only its public interface.
+import * as jobExecutor from '../../job-executor';
+import { DEMO_TENANT } from '../../job-executor';
 
-// Single demo tenant for the POC.
-export const DEMO_TENANT = 'demo-tenant';
 const JOBS_UI_URL = 'http://localhost:4111/jobs-ui';
 
 // Chat agent -> Jobs Executor. Starts a job and returns within a few seconds; the job runs in the
@@ -77,11 +76,10 @@ export const createJobTool = createTool({
       }
     }
 
-    const total = gmail.listInbox(DEMO_TENANT).length;
-    const jobId = await jobExecutor.createJob({ prompt, tenantId: DEMO_TENANT }, total);
-    const job = jobExecutor.getJob(jobId)!;
+    const job = await jobExecutor.createJob({ prompt, tenantId: DEMO_TENANT });
+    const jobId = job.id;
     if (job.interrupt?.kind !== 'overlap') {
-      return { jobId, state: job.state, emailsToProcess: total, viewJobsAt: JOBS_UI_URL };
+      return { jobId, state: job.state, emailsToProcess: job.total, viewJobsAt: JOBS_UI_URL };
     }
 
     const overlappingJobs = job.interrupt.overlaps.map(({ jobId, prompt, state, processed, total, conflicts, pendingQuestion, why }) => ({
@@ -110,10 +108,7 @@ export const listJobsTool = createTool({
   description: 'List background jobs with their state, progress and any interrupt waiting on the user.',
   inputSchema: z.object({}),
   execute: async () => ({
-    jobs: jobExecutor.getJobs(DEMO_TENANT).map((j) => {
-      const { events: _e, ...rest } = publicJob(j);
-      return rest;
-    }),
+    jobs: jobExecutor.getJobs(DEMO_TENANT).map(({ events: _e, ...rest }) => rest),
     viewJobsAt: JOBS_UI_URL,
   }),
 });

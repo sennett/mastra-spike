@@ -5,14 +5,15 @@
   "main": "index.js",
   "private": true,
   "scripts": {
-    "dev": "mastra dev",
-    "build": "mastra build",
+    "dev": "mastra dev --dir src/interface-multi-chat",
+    "build": "mastra build --dir src/interface-multi-chat",
     "start": "mastra start",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "bash integration-tests/run.sh",
     "typecheck": "tsc --noEmit",
-    "test:integration:quick": "bash integration-tests/run.sh --quick"
+    "test:integration:quick": "bash integration-tests/run.sh --quick",
+    "lint:deps": "depcruise src --config .dependency-cruiser.cjs"
   },
   "keywords": [],
   "author": "",
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
+    "dependency-cruiser": "18.9.0",
     "mastra": "1.40.1",
     "typescript": "^6.0.3",
     "vitest": "5.1.2"

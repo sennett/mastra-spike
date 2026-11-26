@@ -475,6 +475,6 @@ export const jobExecutor = new JobExecutor({ agentId: 'inboxTriageAgent' });
 
 // Strip internal fields for API responses.
 export function publicJob(job: Job) {
-  const { runId: _r, pauseRequested, processedIds: _p, ...rest } = job;
+  const { runId: _r, pauseRequested, processedIds: _p, abort: _a, ...rest } = job;
   return { ...rest, pauseRequested };
 }

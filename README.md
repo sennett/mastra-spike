@@ -6,7 +6,7 @@ This starter provides you with a general-purpose Mastra agent that can research 
 
 ## Features
 
-- A local `workspace/` for files and command execution (created under `src/mastra/public/workspace/` when running `mastra dev`)
+- A local `workspace/` for files and command execution (created under `src/interface-multi-chat/public/workspace/` when running `npm run dev`)
 - Approval gates for file changes, deletions, and shell commands
 - Conversation memory, generated thread titles, and task tracking
 - Built-in web search and direct web page fetching
@@ -37,6 +37,7 @@ The agent asks for approval before it changes files or runs commands. When it cr
 ```shell
 nvm use
 npm run typecheck
+npm run lint:deps               # domain dependency rules (dependency-cruiser)
 npm test                  # unit tests (vitest), offline and fast
 npm run test:integration        # end-to-end scripts; needs `npm run dev` running and GROQ_API_KEY
 npm run test:integration:quick  # the chat-driven scripts only
@@ -46,7 +47,7 @@ See `integration-tests/README.md` for what the integration scripts cover.
 
 ## Workspace safety
 
-The local filesystem tools stay inside the `workspace/` directory, which resolves relative to the server's working directory (`src/mastra/public/workspace/` during `mastra dev`). Shell commands start in that directory, but `LocalSandbox` does not provide operating-system isolation by default. Review command approvals carefully, and do not expose this template through an unauthenticated public server.
+The local filesystem tools stay inside the `workspace/` directory, which resolves relative to the server's working directory (`src/interface-multi-chat/public/workspace/` during `npm run dev`). Shell commands start in that directory, but `LocalSandbox` does not provide operating-system isolation by default. Review command approvals carefully, and do not expose this template through an unauthenticated public server.
 
 ## Storage
 
@@ -56,10 +57,12 @@ Recurring schedules continue to use model tokens until you pause them. Ask the a
 
 ## Making it yours
 
-- Edit `src/mastra/agents/agent.ts` to change the model, instructions, memory, workspace, or approval policy.
-- Edit `src/mastra/tools/` to customize scheduling.
-- Edit `src/mastra/index.ts` to change storage and observability.
-- Add files or reusable skills under `src/mastra/public/workspace/` for the agent to use during `mastra dev`.
+The code is split into two domains, each with its own Mastra instance (see `AGENTS.md`):
+
+- `src/interface-multi-chat/`: the chat agent (`agents/chat-agent.ts`), its tools, and its Mastra instance and storage (`index.ts`, the server entry).
+- `src/job-executor/`: the Job Executor, its agents and storage (`mastra.ts`), the jobs page and routes (`http/`), and its public interface (`index.ts`).
+
+Runtime data (`chat.db`, `job-executor.db` and their `.duckdb` traces) is written to `src/interface-multi-chat/public/` during `npm run dev`.
 
 ## Learn more
 

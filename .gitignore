@@ -2,7 +2,7 @@ output.txt
 node_modules
 dist
 .mastra
-src/mastra/public/
+src/*/public/
 .env.development
 .env
 .env.local
