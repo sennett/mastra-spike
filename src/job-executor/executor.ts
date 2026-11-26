@@ -1,28 +1,53 @@
-// Jobs Executor service, following the interface in aipa/messages-poc/README.md.
-// Each job is one long-running run of the job agent (today `inboxTriageAgent`). Interrupts (missing connector permission,
-// clarification needed, external pause) are tool suspensions: the run stops with
-// finishReason 'suspended', the job becomes Paused, and listeners are notified.
-// resumeJob() continues the same run with agent.resumeGenerate().
-
+// The Job Executor. Generic: it knows nothing about what a job does. A job is a prompt run by one
+// durable agent; its state lives in a JobStore (Postgres in the app), so jobs survive restarts.
+//
+// Lifecycle:
+//   createJob -> Starting (overlap check) -> Running -> Completed | Failed | Cancelled
+//                                              ^  |
+//                    resumeJob / resolveOverlap  |  a tool suspends (permission, clarification,
+//                                              |  v  external pause) or the job overlaps another
+//                                             Paused
+//
+// Runs: each job is executed by Mastra runs (recorded as runs, linked by currentRunId). A run that
+// suspends is resumed later with the same run id. A run that ends without the job calling
+// complete_job is followed by a continuation run. After a restart, recoverJobs() reconnects every
+// active job to its run: an interrupted run is recovered from its last checkpoint.
 import { randomUUID } from 'node:crypto';
 import type { Mastra } from '@mastra/core/mastra';
-import type { ConnectorName } from './connectors';
-import { accessFor, conflicts, TOOL_ACCESS, type ToolAccess } from './access';
+import { RequestContext } from '@mastra/core/request-context';
+import { accessFor, conflicts } from './access';
+import {
+  ACTIVE_STATES,
+  FINAL_STATES,
+  type JobEvent,
+  type JobId,
+  type JobRecord,
+  type JobState,
+  type JobStore,
+  type RunRecord,
+  type TenantId,
+  type ToolAccess,
+} from './store';
 
-export type TenantId = string;
-export type JobId = string;
+export type { JobId, JobState, TenantId };
 
 export interface JobScope {
+  // What the job is for. Compared with active jobs' prompts to find overlaps.
   prompt: string;
   tenantId: TenantId;
+  // How to do it (optional): given to the agent with the prompt, but not compared.
+  instructions?: string;
 }
 
+// ---- Interrupts: why a job is Paused ----
+// A tool that can't continue suspends its run with one of these (minus jobId); the executor adds
+// the jobId, pauses the job and tells listeners.
 export interface PermissionNeeded {
   kind: 'permission';
   jobId: JobId;
-  tool: string;
-  connector: ConnectorName;
   reason: string;
+  tool?: string;
+  connector?: string;
 }
 export interface ClarificationNeeded {
   kind: 'clarification';
@@ -30,21 +55,18 @@ export interface ClarificationNeeded {
   scope: string;
   reason: string;
 }
-// External pause (pauseJob) goes through the same interrupt path.
+// External pause (pauseJob) goes through the same path: the next tool call suspends.
 export interface PauseRequested {
   kind: 'paused';
   jobId: JobId;
   reason: string;
 }
-// Raised by the executor itself, before the job starts any work, when an active job touches the
-// same data (at least one of them writing) and has a similar goal. Resolved with resolveOverlap().
+// Raised by the executor itself, before a job starts, when an active job conflicts on the same
+// data (at least one of them writing) and has a similar goal. Answered with resolveOverlap().
 export interface OverlappingJob {
   jobId: JobId;
   prompt: string;
   state: JobState;
-  processed: number;
-  total: number;
-  // Resources the two jobs conflict on, e.g. "gmail:inbox (both write)".
   conflicts: string[];
   // If the active job is waiting on a question to the user, replacing it drops that question.
   pendingQuestion: string | null;
@@ -60,225 +82,168 @@ export interface OverlapDetected {
 export type Interruption = PermissionNeeded | ClarificationNeeded | PauseRequested | OverlapDetected;
 export type InterruptListener = (i: Interruption) => void;
 
-// What a suspending tool passes to suspend(); the executor adds the jobId.
-export type InterruptPayload =
-  | Omit<PermissionNeeded, 'jobId'>
-  | Omit<ClarificationNeeded, 'jobId'>
-  | Omit<PauseRequested, 'jobId'>;
-
-// Starting: the executor is checking for overlapping jobs; no agent run yet.
-export type JobState = 'Starting' | 'Running' | 'Paused' | 'Completed' | 'Failed' | 'Cancelled';
-const ACTIVE_STATES: JobState[] = ['Starting', 'Running', 'Paused'];
-
-export interface JobEvent {
-  at: string;
-  type: 'created' | 'overlap-check' | 'progress' | 'interrupt' | 'resumed' | 'pause-requested' | 'restarted' | 'completed' | 'failed' | 'cancelled';
-  message: string;
+// ---- What the executor needs from the agent (a Mastra DurableAgent) ----
+export interface RunHandle {
+  runId: string;
+  output: { finishReason: Promise<string | undefined>; text: Promise<string> };
+}
+export interface RunCallbacks {
+  onSuspended?: (data: { suspendPayload?: unknown }) => void | Promise<void>;
+  onChunk?: (chunk: { type: string }) => void | Promise<void>;
+}
+export interface DurableJobAgent {
+  stream(messages: unknown, options: any): Promise<RunHandle>;
+  resume(runId: string, resumeData: unknown, options?: any): Promise<RunHandle>;
+  recover(runId: string, options?: any): Promise<RunHandle>;
+  listActiveRuns(options?: any): Promise<{ runs: Array<{ runId: string }> }>;
+  abortRunStream?(runId: string): unknown;
+  listTools(): Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
-export interface Job {
-  id: JobId;
-  prompt: string;
-  tenantId: TenantId;
-  // Resources this job's tools read and write; used to find conflicting jobs.
-  access: ToolAccess;
-  state: JobState;
-  progress: number; // 0..1
-  processed: number;
-  total: number;
-  createdAt: string;
-  completedAt: string | null;
-  interrupt: Interruption | null;
-  result: string | null;
-  error: string | null;
+// What callers see: the job record, its events and its runs.
+export interface JobView extends Omit<JobRecord, 'restartsWithoutToolCalls' | 'completionSummary' | 'access'> {
   events: JobEvent[];
-  // internal
-  runId: string | null;
-  pauseRequested: boolean;
-  processedIds: string[];
-  restarts: number;
-  // set by next_email when there is nothing left to process
-  queueDrained: boolean;
-  processedAtLastRestart: number;
-  // aborts the current agent run (used by cancelJob)
-  abort: AbortController | null;
+  runs: RunRecord[];
+}
+
+export interface JobExecutorOptions {
+  store: JobStore;
+  agentId: string;
+  overlapAgentId?: string;
+  maxSteps?: number;
+  // Consecutive runs that may end without a single tool call (and without completing) before the
+  // job fails. Runs that do make tool calls are continued indefinitely.
+  maxRestarts?: number;
+  // A job held for an overlap is aborted if nobody answers within this time.
+  overlapHoldMs?: number;
+  // How long to wait before retrying recovery of a run another process still claims.
+  recoveryRetryMs?: number;
+  // What each tool reads and writes; tools not listed are treated as writers.
+  toolAccess: Record<string, ToolAccess>;
 }
 
 const OVERLAP_CHECK_TIMEOUT_MS = 20_000;
 
-export interface JobExecutorOptions {
-  // The agent that runs every job. Its tools decide what data a job reads and writes.
-  agentId: string;
-  // The agent that compares a new job's goal with active jobs' goals.
-  overlapAgentId?: string;
-  maxSteps?: number;
-  // Consecutive restarts allowed without progress before a job fails.
-  maxRestarts?: number;
-  // A job held for an overlap is aborted if nobody answers within this time.
-  overlapHoldMs?: number;
-  // What each tool reads and writes; tools not listed are treated as writers.
-  toolAccess?: Record<string, ToolAccess>;
-}
-
 export class JobExecutor {
   private mastra: Mastra | null = null;
-  private jobs = new Map<JobId, Job>();
   private listeners = new Set<InterruptListener>();
+  // Runs driven by this process, so cancel can stop them at once.
+  private aborts = new Map<string, AbortController>();
+  private holdTimers = new Map<JobId, ReturnType<typeof setTimeout>>();
+  private readonly store: JobStore;
   private readonly agentId: string;
   private readonly overlapAgentId: string;
   private readonly maxSteps: number;
   private readonly maxRestarts: number;
   private readonly overlapHoldMs: number;
+  private readonly recoveryRetryMs: number;
   private readonly toolAccess: Record<string, ToolAccess>;
 
   constructor(options: JobExecutorOptions) {
+    this.store = options.store;
     this.agentId = options.agentId;
     this.overlapAgentId = options.overlapAgentId ?? 'overlapAgent';
     this.maxSteps = options.maxSteps ?? 200;
     this.maxRestarts = options.maxRestarts ?? 5;
     this.overlapHoldMs = options.overlapHoldMs ?? 10 * 60_000;
-    this.toolAccess = options.toolAccess ?? TOOL_ACCESS;
+    this.recoveryRetryMs = options.recoveryRetryMs ?? 16_000;
+    this.toolAccess = options.toolAccess;
   }
 
   attach(mastra: Mastra) {
     this.mastra = mastra;
   }
 
-  // ---- README interface ----
+  // ---- Interface ----
 
-  // Async because, before any work starts, the executor checks for active jobs that touch the
-  // same data (at least one of them writing) with a similar goal. If it finds any, the new job comes back Paused with an
-  // 'overlap' interrupt, so the caller can ask the user straight away.
-  async createJob(scope: JobScope, total: number): Promise<JobId> {
+  // Before any work starts, checks for active jobs with a similar goal on the same data. If it
+  // finds any, the job comes back Paused with an 'overlap' interrupt, so the caller can ask.
+  async createJob(scope: JobScope): Promise<JobId> {
     const id = `job-${randomUUID().slice(0, 8)}`;
     // Every job is run by the same agent, so its access is whatever that agent's tools declare.
     const access = accessFor(Object.keys(await this.agent().listTools()), this.toolAccess);
-    const job: Job = {
-      id,
-      prompt: scope.prompt,
-      tenantId: scope.tenantId,
-      access,
-      state: 'Starting',
-      progress: 0,
-      processed: 0,
-      total,
-      createdAt: new Date().toISOString(),
-      completedAt: null,
-      interrupt: null,
-      result: null,
-      error: null,
-      events: [],
-      runId: null,
-      pauseRequested: false,
-      processedIds: [],
-      restarts: 0,
-      queueDrained: false,
-      processedAtLastRestart: 0,
-      abort: null,
-    };
-    this.jobs.set(id, job);
-    this.log(job, 'created', `Job created: ${scope.prompt}`);
-
-    const overlaps = await this.findOverlaps(job);
-    if (job.state === 'Cancelled') return id;
-    if (overlaps.length) {
-      const list = overlaps.map((o) => `${o.jobId} (${o.state}, ${o.processed}/${o.total})`).join(', ');
-      this.interruptJob(job, {
-        kind: 'overlap',
-        jobId: id,
-        reason: `A similar job is already active on the same data: ${list}. Abort this one, replace the active one, or run both?`,
-        overlaps,
-      });
-      // Don't hold a job forever if nobody answers.
-      setTimeout(() => {
-        if (job.state === 'Paused' && job.interrupt?.kind === 'overlap') {
-          this.cancelJob(id, `Not started: no answer to the overlap question within ${this.overlapHoldMs / 60_000} minutes`);
-        }
-      }, this.overlapHoldMs).unref?.();
-      return id;
-    }
-    this.startJob(job);
+    await this.store.insertJob({ id, tenantId: scope.tenantId, prompt: scope.prompt, instructions: scope.instructions ?? null, state: 'Starting', access });
+    await this.log(id, 'created', `Job created: ${scope.prompt}`);
+    await this.finishStarting(id);
     return id;
   }
 
-  // External pause: sets a flag; the next connector tool call suspends with a 'paused' interrupt.
-  pauseJob(id: JobId) {
-    const job = this.mustGet(id);
+  // External pause: sets a flag; the job's next tool call suspends with a 'paused' interrupt.
+  async pauseJob(id: JobId) {
+    const job = await this.mustGet(id);
     if (job.state !== 'Running') return;
-    job.pauseRequested = true;
-    this.log(job, 'pause-requested', 'Pause requested; the job will pause at its next tool call');
+    await this.store.updateJob(id, { pauseRequested: true });
+    await this.log(id, 'pause-requested', 'Pause requested; the job will pause at its next tool call');
   }
 
-  // Stops a job for good. A running job's agent run is aborted immediately; a paused job is
-  // simply marked Cancelled (its suspended run is never resumed).
-  cancelJob(id: JobId, reason = 'Cancelled by request') {
-    const job = this.mustGet(id);
-    if (job.state === 'Completed' || job.state === 'Failed' || job.state === 'Cancelled') {
-      throw new Error(`Job ${id} is already ${job.state}`);
+  // Stops a job for good. Its current run is aborted; a suspended run is simply never resumed.
+  async cancelJob(id: JobId, reason = 'Cancelled by request') {
+    const job = await this.mustGet(id);
+    if (FINAL_STATES.includes(job.state)) throw new Error(`Job ${id} is already ${job.state}`);
+    await this.store.updateJob(id, { state: 'Cancelled', completedAt: new Date().toISOString(), interrupt: null, pauseRequested: false });
+    this.clearHold(id);
+    if (job.currentRunId) {
+      await this.store.updateRun(job.currentRunId, { status: 'cancelled', endedAt: new Date().toISOString() });
+      this.aborts.get(job.currentRunId)?.abort(new Error(reason));
+      try {
+        this.agent().abortRunStream?.(job.currentRunId);
+      } catch {
+        // Best effort: the gate stops any tool call that still arrives.
+      }
     }
-    job.state = 'Cancelled';
-    job.completedAt = new Date().toISOString();
-    job.interrupt = null;
-    job.pauseRequested = false;
-    job.abort?.abort(new Error(reason));
-    job.abort = null;
-    this.log(job, 'cancelled', reason);
+    await this.log(id, 'cancelled', reason);
   }
 
-  // Continues a Paused job. `answer` is used for clarifications; for permission and pause
-  // interrupts the tool re-checks its preconditions when resumed.
-  resumeJob(id: JobId, answer?: string) {
-    const job = this.mustGet(id);
+  // Continues a Paused job's run. `answer` is for clarifications; for permission and pause
+  // interrupts the tool re-checks its preconditions when the call runs again.
+  async resumeJob(id: JobId, answer?: string) {
+    const job = await this.mustGet(id);
     if (job.state !== 'Paused') throw new Error(`Job ${id} is not paused`);
-    const was = job.interrupt;
-    if (was?.kind === 'overlap') {
+    if (job.interrupt?.kind === 'overlap') {
       throw new Error(`Job ${id} is held for overlapping with another job; resolve it with resolveOverlap (abort, replace or run-both)`);
     }
-    if (!job.runId) throw new Error(`Job ${id} has no run to resume`);
-    job.state = 'Running';
-    job.interrupt = null;
-    job.pauseRequested = false;
-    this.log(job, 'resumed', answer ? `Resumed with answer: ${answer}` : `Resumed after ${was?.kind ?? 'pause'}`);
+    if (!job.currentRunId) throw new Error(`Job ${id} has no run to resume`);
+    const runId = job.currentRunId;
+    await this.store.updateJob(id, { state: 'Running', interrupt: null, pauseRequested: false });
+    await this.store.updateRun(runId, { status: 'running' });
+    await this.log(id, 'resumed', answer ? `Resumed with answer: ${answer}` : `Resumed after ${job.interrupt?.kind ?? 'pause'}`);
 
-    const run = this.agent().resumeGenerate({ answer: answer ?? '' }, { runId: job.runId, ...this.runOptions(job) });
-    void this.drive(job, run);
+    const { options, suspended } = this.runOptions(job, runId);
+    this.watch(id, runId, this.agent().resume(runId, { answer: answer ?? '' }, options), suspended);
   }
 
-  // Answers an 'overlap' interrupt. Done in one call so that, for replace, the old jobs are
-  // always cancelled before the new one starts.
-  //   abort    - cancel the new job; the active jobs carry on
-  //   replace  - cancel every overlapping job that is still active, then start the new one
-  //   run-both - start the new one alongside them
-  resolveOverlap(id: JobId, choice: OverlapChoice) {
-    const job = this.mustGet(id);
+  // Answers an 'overlap' interrupt. One call, so that for 'replace' the old jobs are always
+  // cancelled before the new one starts.
+  async resolveOverlap(id: JobId, choice: OverlapChoice) {
+    const job = await this.mustGet(id);
     const i = job.interrupt;
     if (job.state !== 'Paused' || i?.kind !== 'overlap') throw new Error(`Job ${id} is not waiting on an overlap decision`);
-    const others = i.overlaps.map((o) => o.jobId);
+    const others: JobId[] = i.overlaps.map((o: OverlappingJob) => o.jobId);
+    this.clearHold(id);
 
     if (choice === 'abort') {
-      this.cancelJob(id, `Not started: user chose to keep ${others.join(', ')} instead`);
+      await this.cancelJob(id, `Not started: user chose to keep ${others.join(', ')} instead`);
       return { cancelled: [id], started: null };
     }
-
     const cancelled: JobId[] = [];
     if (choice === 'replace') {
       for (const oid of others) {
-        const other = this.jobs.get(oid);
+        const other = await this.store.getJob(oid);
         if (other && ACTIVE_STATES.includes(other.state)) {
-          this.cancelJob(oid, `Replaced by ${id}`);
+          await this.cancelJob(oid, `Replaced by ${id}`);
           cancelled.push(oid);
         }
       }
     }
-    job.interrupt = null;
-    this.log(
-      job,
+    await this.store.updateJob(id, { interrupt: null });
+    await this.log(
+      id,
       'resumed',
       choice === 'replace'
         ? `User chose to replace ${cancelled.join(', ') || 'the overlapping jobs (already finished)'} with this job`
         : `User chose to run it alongside ${others.join(', ')}`,
     );
-    this.startJob(job);
+    await this.startJob(id);
     return { cancelled, started: id };
   }
 
@@ -287,55 +252,256 @@ export class JobExecutor {
     return () => this.listeners.delete(listener);
   }
 
-  getJobs(tenantId?: TenantId): Job[] {
-    return [...this.jobs.values()]
-      .filter((j) => !tenantId || j.tenantId === tenantId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async getJob(id: JobId): Promise<JobView | undefined> {
+    const job = await this.store.getJob(id);
+    return job && this.view(job);
   }
 
-  // ---- used by job tools ----
-
-  getJob(id: JobId) {
-    return this.jobs.get(id);
+  async getJobs(tenantId?: TenantId): Promise<JobView[]> {
+    const jobs = await this.store.listJobs(tenantId ? { tenantId } : {});
+    return Promise.all(jobs.map((j) => this.view(j)));
   }
 
-  recordProcessed(job: Job, emailId: string, message: string) {
-    if (!job.processedIds.includes(emailId)) job.processedIds.push(emailId);
-    job.processed = job.processedIds.length;
-    job.progress = job.total ? Math.min(1, job.processed / job.total) : 0;
-    this.log(job, 'progress', message);
+  async getInterruptFeed(tenantId: TenantId, limit = 20) {
+    return this.store.listInterruptEvents(tenantId, limit);
   }
 
-  // ---- internals ----
+  // Reconnects every active job to its run after a restart. Call once at startup.
+  //   Starting         -> run the overlap check again
+  //   Running, its run checkpointed as running -> recover the run from its last checkpoint
+  //   Running, no checkpoint (e.g. it crashed between runs) -> start a continuation run
+  //   Running, complete_job already recorded -> complete it
+  //   Paused           -> nothing: it waits for resumeJob (a suspended run resumes from storage)
+  //   Paused (overlap) -> restart the hold timer for the time that's left
+  async recoverJobs() {
+    const jobs = await this.store.listJobs({ states: ACTIVE_STATES });
+    if (!jobs.length) return { recovered: 0 };
+    const active = new Set((await this.agent().listActiveRuns()).runs.map((r) => r.runId));
+    for (const job of jobs) {
+      try {
+        if (job.state === 'Starting') {
+          await this.log(job.id, 'recovered', 'Restarted while checking for overlaps; checking again');
+          await this.finishStarting(job.id);
+        } else if (job.state === 'Paused') {
+          if (job.interrupt?.kind === 'overlap') {
+            const left = Math.max(0, this.overlapHoldMs - (Date.now() - new Date(job.updatedAt).getTime()));
+            this.scheduleHold(job.id, left);
+          }
+        } else if (job.completionSummary) {
+          await this.complete(job);
+        } else if (job.currentRunId && active.has(job.currentRunId)) {
+          await this.recoverRun(job, job.currentRunId);
+        } else {
+          await this.log(job.id, 'recovered', 'Its run was not checkpointed mid-step; continuing with a new run');
+          await this.startRun(job.id, 'continue');
+        }
+      } catch (e: any) {
+        console.error(`[jobs] ${job.id} recovery failed`, e);
+      }
+    }
+    return { recovered: jobs.length };
+  }
 
-  private agent() {
+  // ---- Used by the job tools ----
+
+  async recordCompletion(id: JobId, summary: string) {
+    await this.store.updateJob(id, { completionSummary: summary });
+    await this.log(id, 'completion-recorded', 'The agent called complete_job');
+  }
+
+  getJobRecord(id: JobId) {
+    return this.store.getJob(id);
+  }
+
+  // ---- Internals ----
+
+  private agent(): DurableJobAgent {
     if (!this.mastra) throw new Error('JobExecutor not attached to Mastra');
-    return this.mastra.getAgent(this.agentId);
+    return this.mastra.getAgent(this.agentId) as unknown as DurableJobAgent;
   }
 
-  // Restarts are only limited when they make no progress: a model that stops early but keeps
-  // processing emails can be continued indefinitely.
-  private canRestart(job: Job) {
-    if (job.processed > job.processedAtLastRestart) job.restarts = 0;
-    job.processedAtLastRestart = job.processed;
-    return job.restarts < this.maxRestarts;
+  private async view(job: JobRecord): Promise<JobView> {
+    const { restartsWithoutToolCalls: _r, completionSummary: _c, access: _a, ...rest } = job;
+    const [events, runs] = await Promise.all([this.store.listEvents(job.id), this.store.listRuns(job.id)]);
+    return { ...rest, events, runs };
   }
 
-  private startJob(job: Job) {
-    job.state = 'Running';
-    this.startRun(job, `Job ${job.id}. Task: ${job.prompt}`);
+  private async finishStarting(id: JobId) {
+    const job = await this.mustGet(id);
+    const overlaps = await this.findOverlaps(job);
+    if ((await this.mustGet(id)).state === 'Cancelled') return;
+    if (overlaps.length) {
+      const list = overlaps.map((o) => `${o.jobId} (${o.state})`).join(', ');
+      await this.interrupt(id, {
+        kind: 'overlap',
+        jobId: id,
+        reason: `A similar job is already active on the same data: ${list}. Abort this one, replace the active one, or run both?`,
+        overlaps,
+      });
+      this.scheduleHold(id, this.overlapHoldMs);
+      return;
+    }
+    await this.startJob(id);
+  }
+
+  private scheduleHold(id: JobId, ms: number) {
+    this.clearHold(id);
+    const timer = setTimeout(async () => {
+      this.holdTimers.delete(id);
+      const job = await this.store.getJob(id);
+      if (job?.state === 'Paused' && job.interrupt?.kind === 'overlap') {
+        await this.cancelJob(id, `Not started: no answer to the overlap question within ${this.overlapHoldMs / 60_000} minutes`);
+      }
+    }, ms);
+    timer.unref?.();
+    this.holdTimers.set(id, timer);
+  }
+
+  private clearHold(id: JobId) {
+    const t = this.holdTimers.get(id);
+    if (t) clearTimeout(t);
+    this.holdTimers.delete(id);
+  }
+
+  private async startJob(id: JobId) {
+    await this.store.updateJob(id, { state: 'Running' });
+    await this.startRun(id, 'start');
+  }
+
+  // Starts a new Mastra run for the job. The run id is chosen here and recorded before the run
+  // starts, so the job is always linked to its run, even if the process dies straight after.
+  private async startRun(id: JobId, reason: 'start' | 'continue') {
+    const job = await this.mustGet(id);
+    const runId = randomUUID();
+    await this.store.startRun({ runId, jobId: id, reason });
+    const task = job.instructions ? `${job.prompt}\n\n${job.instructions}` : job.prompt;
+    const message =
+      reason === 'start' ? `Job ${id}. Task: ${task}` : `Job ${id}. Continue the task where it left off. Task: ${task}`;
+    const { options, suspended } = this.runOptions(job, runId);
+    this.watch(id, runId, this.agent().stream([{ role: 'user', content: message }], { ...options, runId }), suspended);
+  }
+
+  private async recoverRun(job: JobRecord, runId: string) {
+    await this.store.incrementRun(runId, 'recoveries');
+    await this.log(job.id, 'recovered', `Recovering run ${runId} from its last checkpoint`);
+    const { options, suspended } = this.runOptions(job, runId);
+    try {
+      this.watch(job.id, runId, this.agent().recover(runId, options), suspended, true);
+    } catch (e) {
+      this.retryRecovery(job.id, runId, e);
+    }
+  }
+
+  // A run another process still claims (its claim lapses ~15s after that process died) can't be
+  // recovered yet: try again shortly.
+  private retryRecovery(id: JobId, runId: string, error: unknown) {
+    console.log(`[jobs] ${id} run ${runId} not recoverable yet (${String((error as any)?.message ?? error).slice(0, 120)}); retrying`);
+    const timer = setTimeout(async () => {
+      const job = await this.store.getJob(id);
+      if (job?.state === 'Running' && job.currentRunId === runId) await this.recoverRun(job, runId);
+    }, this.recoveryRetryMs);
+    timer.unref?.();
+  }
+
+  private runOptions(job: JobRecord, runId: string) {
+    const abort = new AbortController();
+    this.aborts.set(runId, abort);
+    const suspended: { payload?: unknown } = {};
+    const options = {
+      maxSteps: this.maxSteps,
+      abortSignal: abort.signal,
+      // One memory thread per job.
+      memory: { thread: job.id, resource: job.tenantId },
+      // Kept with the durable run, so tools still find their job after a resume or recovery.
+      requestContext: new RequestContext([
+        ['jobId', job.id],
+        ['tenantId', job.tenantId],
+      ]),
+      closeOnSuspend: true,
+      onSuspended: (data: { suspendPayload?: unknown }) => {
+        suspended.payload = data?.suspendPayload ?? {};
+      },
+      onChunk: async (chunk: { type: string }) => {
+        if (chunk.type === 'tool-result') await this.store.incrementRun(runId, 'toolCalls');
+      },
+    };
+    return { options, suspended };
+  }
+
+  private watch(id: JobId, runId: string, handle: Promise<RunHandle>, suspended: { payload?: unknown }, isRecovery = false) {
+    void this.drive(id, runId, handle, suspended, isRecovery).finally(() => this.aborts.delete(runId));
+  }
+
+  // Waits for the run to end, then decides what happens to the job.
+  private async drive(id: JobId, runId: string, handle: Promise<RunHandle>, suspended: { payload?: unknown }, isRecovery: boolean) {
+    let finishReason: string | undefined;
+    let error: unknown;
+    try {
+      const h = await handle;
+      // Wait for both, so a failed run's rejected text promise is never left unhandled.
+      const [reason, text] = await Promise.allSettled([h.output.finishReason, h.output.text]);
+      if (reason.status === 'rejected') throw reason.reason;
+      if (text.status === 'rejected') throw text.reason;
+      finishReason = reason.value;
+    } catch (e) {
+      error = e;
+    }
+
+    const job = await this.store.getJob(id);
+    // A cancelled job ignores whatever its run did; a superseded run is ignored too.
+    if (!job || job.state === 'Cancelled' || job.currentRunId !== runId) return;
+    if (error && isRecovery && /ACTIVE|CONFLICT|claim/i.test(String((error as any)?.code ?? (error as any)?.message ?? ''))) {
+      return this.retryRecovery(id, runId, error);
+    }
+
+    if (!error && (finishReason === 'suspended' || suspended.payload)) {
+      await this.store.updateRun(runId, { status: 'suspended' });
+      // A tool that suspended without saying why counts as a pause.
+      const raw = suspended.payload as { kind?: string; reason?: string } | undefined;
+      const payload = (raw?.kind ? raw : { kind: 'paused', reason: raw?.reason ?? 'Suspended' }) as Omit<Interruption, 'jobId'>;
+      await this.interrupt(id, { ...payload, jobId: id } as Interruption);
+      return;
+    }
+
+    await this.store.updateRun(runId, { status: error ? 'failed' : 'finished', endedAt: new Date().toISOString() });
+    if (!error && job.completionSummary) return this.complete(job);
+
+    // The run ended without completing the job (the model stopped early, or the run failed).
+    // Continue with a new run; give up only after several runs in a row that did nothing.
+    const run = await this.store.getRun(runId);
+    const idle = run && run.toolCalls > 0 ? 0 : job.restartsWithoutToolCalls + 1;
+    const why = error ? `Run failed (${String((error as any)?.message ?? error).slice(0, 160)})` : 'Run ended before the job was complete';
+    if (idle > this.maxRestarts) {
+      const message = error ? String((error as any)?.message ?? error) : 'The agent kept stopping without doing any work or completing the job.';
+      await this.store.updateJob(id, { state: 'Failed', error: message, completedAt: new Date().toISOString(), restartsWithoutToolCalls: idle });
+      await this.log(id, 'failed', message);
+      return;
+    }
+    await this.store.updateJob(id, { restartsWithoutToolCalls: idle });
+    await this.log(id, 'restarted', `${why}; continuing with a new run${idle ? ` (${idle}/${this.maxRestarts} without progress)` : ''}`);
+    await this.startRun(id, 'continue');
+  }
+
+  // The result is the agent's summary, plus the answers the user gave along the way.
+  private async complete(job: JobRecord) {
+    const answers = (await this.store.listEvents(job.id))
+      .filter((e) => e.type === 'resumed' && e.message.startsWith('Resumed with answer: '))
+      .map((e) => `- ${e.message.slice('Resumed with answer: '.length)}`);
+    const result = answers.length ? `${job.completionSummary}\n\nYour answers during the job:\n${answers.join('\n')}` : job.completionSummary;
+    await this.store.updateJob(job.id, { state: 'Completed', result, completedAt: new Date().toISOString() });
+    await this.log(job.id, 'completed', 'Completed');
   }
 
   // Two steps: a cheap structural filter (active jobs sharing a resource where at least one of
   // the two writes; read/read never conflicts), then the overlap agent compares the free-text
   // goals. If the comparison fails, err on the side of asking the user.
-  private async findOverlaps(job: Job): Promise<OverlappingJob[]> {
-    const candidates = this.getJobs(job.tenantId)
-      .filter((j) => j.id !== job.id && ACTIVE_STATES.includes(j.state))
+  private async findOverlaps(job: JobRecord): Promise<OverlappingJob[]> {
+    const candidates = (await this.store.listJobs({ tenantId: job.tenantId, states: ACTIVE_STATES }))
+      .filter((j) => j.id !== job.id)
       .map((j) => ({ j, shared: conflicts(job.access, j.access) }))
       .filter((c) => c.shared.length > 0);
     if (!candidates.length) {
-      this.log(job, 'overlap-check', 'No active job writes to data this job uses, or reads data it writes');
+      await this.log(job.id, 'overlap-check', 'No active job writes to data this job uses, or reads data it writes');
       return [];
     }
 
@@ -343,18 +509,16 @@ export class JobExecutor {
       jobId: c.j.id,
       prompt: c.j.prompt,
       state: c.j.state,
-      processed: c.j.processed,
-      total: c.j.total,
       conflicts: c.shared,
       pendingQuestion: c.j.interrupt?.kind === 'clarification' ? `${c.j.interrupt.scope}: ${c.j.interrupt.reason}` : null,
       why,
     });
 
-    this.log(job, 'overlap-check', `Comparing goals with ${candidates.length} active job(s) that conflict on: ${[...new Set(candidates.flatMap((c) => c.shared))].join('; ')}`);
+    await this.log(job.id, 'overlap-check', `Comparing goals with ${candidates.length} active job(s) that conflict on: ${[...new Set(candidates.flatMap((c) => c.shared))].join('; ')}`);
     const message = [
       `New job goal: ${JSON.stringify(job.prompt)}`,
       'Active jobs:',
-      ...candidates.map((c) => `- ${c.j.id} (${c.j.state}, ${c.j.processed}/${c.j.total} done), conflicts on [${c.shared.join('; ')}]: ${JSON.stringify(c.j.prompt)}`),
+      ...candidates.map((c) => `- ${c.j.id} (${c.j.state}), conflicts on [${c.shared.join('; ')}]: ${JSON.stringify(c.j.prompt)}`),
     ].join('\n');
 
     try {
@@ -370,19 +534,18 @@ export class JobExecutor {
         const v = verdicts.find((v) => v.jobId === c.j.id);
         return v ? [toOverlap(c, v.why ?? 'Similar goal on the same data.')] : [];
       });
-      this.log(job, 'overlap-check', found.length ? `Overlaps with ${found.map((o) => o.jobId).join(', ')}` : 'Active jobs touch the same data but have different goals');
+      await this.log(job.id, 'overlap-check', found.length ? `Overlaps with ${found.map((o) => o.jobId).join(', ')}` : 'Active jobs touch the same data but have different goals');
       return found;
     } catch (e: any) {
       const reason = `Could not compare goals automatically (${String(e?.message ?? e).slice(0, 80)}); it conflicts on the same data.`;
-      this.log(job, 'overlap-check', reason);
+      await this.log(job.id, 'overlap-check', reason);
       return candidates.map((c) => toOverlap(c, reason));
     }
   }
 
-  private interruptJob(job: Job, interrupt: Interruption) {
-    job.state = 'Paused';
-    job.interrupt = interrupt;
-    this.log(job, 'interrupt', `${interrupt.kind}: ${interrupt.reason}`);
+  private async interrupt(id: JobId, interrupt: Interruption) {
+    await this.store.updateJob(id, { state: 'Paused', interrupt });
+    await this.log(id, 'interrupt', `${interrupt.kind}: ${interrupt.reason}`);
     for (const l of this.listeners) {
       try {
         l(interrupt);
@@ -392,89 +555,14 @@ export class JobExecutor {
     }
   }
 
-  private startRun(job: Job, message: string) {
-    const run = this.agent().generate([{ role: 'user', content: message }], this.runOptions(job));
-    void this.drive(job, run);
-  }
-
-  private runOptions(job: Job) {
-    // A fresh controller per run, so cancelJob can stop whichever run is current.
-    job.abort = new AbortController();
-    return {
-      maxSteps: this.maxSteps,
-      abortSignal: job.abort.signal,
-      // One thread per job; tools find their job from the threadId.
-      memory: { thread: job.id, resource: job.tenantId },
-    };
-  }
-
-  private async drive(job: Job, run: Promise<any>) {
-    try {
-      const out = await run;
-      // A cancelled job ignores whatever its aborted run returns: no restart, no completion.
-      if (job.state === 'Cancelled') return;
-      if (out.runId) job.runId = out.runId;
-
-      if (out.finishReason === 'suspended') {
-        const payload = out.suspendPayload?.suspendPayload as InterruptPayload | undefined;
-        this.interruptJob(job, { ...(payload ?? { kind: 'paused', reason: 'Suspended' }), jobId: job.id } as Interruption);
-        return;
-      }
-
-      // The executor, not the model, decides when the job is done: if the run ended before the
-      // work queue was drained (the model stopped early), continue with a fresh run.
-      if (!job.queueDrained) {
-        if (this.canRestart(job)) {
-          job.restarts++;
-          this.log(job, 'restarted', `Run ended before the inbox was finished; continuing (${job.restarts}/${this.maxRestarts})`);
-          this.startRun(job, `Job ${job.id}. Continue the task where it left off. Task: ${job.prompt}`);
-          return;
-        }
-        job.state = 'Failed';
-        job.error = 'The agent kept stopping before the inbox was finished.';
-        this.log(job, 'failed', job.error);
-        return;
-      }
-
-      job.state = 'Completed';
-      job.completedAt = new Date().toISOString();
-      job.result = out.text || null;
-      if (job.total) job.progress = Math.max(job.progress, job.processed / job.total);
-      this.log(job, 'completed', `Completed (finish reason: ${out.finishReason})`);
-    } catch (e: any) {
-      if (job.state === 'Cancelled') return;
-      const message = e?.message ?? String(e);
-      // Progress lives in the job record and the tools work off a queue, so a failed run
-      // (e.g. a malformed tool call from the model) can safely restart as a fresh run.
-      if (this.canRestart(job)) {
-        job.restarts++;
-        this.log(job, 'restarted', `Run failed (${message.slice(0, 160)}); restarting (${job.restarts}/${this.maxRestarts})`);
-        this.startRun(job, `Job ${job.id}. Continue the task where it left off. Task: ${job.prompt}`);
-        return;
-      }
-      job.state = 'Failed';
-      job.error = message;
-      this.log(job, 'failed', message);
-    }
-  }
-
-  private mustGet(id: JobId) {
-    const job = this.jobs.get(id);
+  private async mustGet(id: JobId) {
+    const job = await this.store.getJob(id);
     if (!job) throw new Error(`Unknown job ${id}`);
     return job;
   }
 
-  private log(job: Job, type: JobEvent['type'], message: string) {
-    job.events.push({ at: new Date().toISOString(), type, message });
-    console.log(`[jobs] ${job.id} ${type}: ${message}`);
+  private async log(id: JobId, type: string, message: string) {
+    await this.store.addEvent(id, type, message);
+    console.log(`[jobs] ${id} ${type}: ${message}`);
   }
-}
-
-// Single in-process instance shared by the chat agent's create_job tool, the job tools and the HTTP routes.
-export const jobExecutor = new JobExecutor({ agentId: 'inboxTriageAgent' });
-
-// Strip internal fields for API responses.
-export function publicJob(job: Job) {
-  const { runId: _r, pauseRequested, processedIds: _p, abort: _a, ...rest } = job;
-  return { ...rest, pauseRequested };
 }

@@ -6,7 +6,10 @@ create schema if not exists job_executor;
 create table job_executor.jobs (
   id text primary key,
   tenant_id text not null,
+  -- What the job is for. Compared with other jobs' prompts to find overlapping jobs.
   prompt text not null,
+  -- How to do it (optional): passed to the agent with the prompt, but not compared.
+  instructions text,
   state text not null check (state in ('Starting', 'Running', 'Paused', 'Completed', 'Failed', 'Cancelled')),
   interrupt jsonb,
   pause_requested boolean not null default false,

@@ -16,7 +16,8 @@
     "lint:deps": "depcruise src --config .dependency-cruiser.cjs",
     "db:up": "docker compose up -d --wait",
     "db:migrate": "bash scripts/db-migrate.sh",
-    "db:reset": "docker compose down -v --rmi all && docker compose up -d --wait && bash scripts/db-migrate.sh"
+    "db:reset": "docker compose down -v --rmi all && docker compose up -d --wait && bash scripts/db-migrate.sh",
+    "test:db": "DATABASE_URL=postgres://postgres:postgres@localhost:5432/mastra_spike_test bash scripts/db-migrate.sh >/dev/null && vitest run --config vitest.db.config.ts"
   },
   "keywords": [],
   "author": "",
@@ -27,8 +28,6 @@
   },
   "dependencies": {
     "@mastra/core": "1.85.0",
-    "@mastra/duckdb": "1.19.1",
-    "@mastra/libsql": "1.31.1",
     "@mastra/memory": "1.41.2",
     "@mastra/observability": "1.24.2",
     "@mastra/pg": "1.37.0",

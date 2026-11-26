@@ -1,5 +1,5 @@
-// Simulated external connectors (Gmail, Google Drive) plus a per-tenant OAuth token store.
-// Everything is in memory: it resets when the dev server reloads.
+// Seed data and defaults for the simulated connectors (Gmail, Google Drive). State itself lives in
+// the connectors store (Postgres in the app, in memory in unit tests).
 
 export type ConnectorName = 'gmail' | 'drive';
 export const CONNECTORS: ConnectorName[] = ['gmail', 'drive'];
@@ -13,32 +13,14 @@ export interface Email {
   archived: boolean;
 }
 
-// ---------- Token store ----------
+// Default demo state: Gmail is connected, Drive is not, so a job hits a permission interrupt the
+// first time it tries to save something to Drive.
+export const DEFAULT_GRANTS: Record<ConnectorName, boolean> = { gmail: true, drive: false };
 
-// Default demo state: Gmail is connected, Drive is not, so the job hits a PermissionNeeded
-// interrupt the first time it tries to save something to Drive.
-const DEFAULT_GRANTS: Record<ConnectorName, boolean> = { gmail: true, drive: false };
-
-const tokens = new Map<string, Record<ConnectorName, boolean>>();
-
-function grantsFor(tenantId: string) {
-  let g = tokens.get(tenantId);
-  if (!g) {
-    g = { ...DEFAULT_GRANTS };
-    tokens.set(tenantId, g);
-  }
-  return g;
-}
-
-export const tokenStore = {
-  has: (tenantId: string, c: ConnectorName) => grantsFor(tenantId)[c],
-  grant: (tenantId: string, c: ConnectorName) => void (grantsFor(tenantId)[c] = true),
-  revoke: (tenantId: string, c: ConnectorName) => void (grantsFor(tenantId)[c] = false),
-  status: (tenantId: string) => ({ ...grantsFor(tenantId) }),
-  reset: (tenantId: string) => void tokens.set(tenantId, { ...DEFAULT_GRANTS }),
-};
-
-// ---------- Fake Gmail ----------
+// Every connector call sleeps, standing in for a slow external API. It makes manual jobs take a
+// while without using model tokens. Integration tests set it to the smallest value that proves
+// their point.
+export const DEFAULT_LATENCY_MS = 20_000;
 
 const SEED: Array<Omit<Email, 'id' | 'archived' | 'date'>> = [
   { from: 'news@techweekly.example', subject: 'Tech Weekly #212: chips, chips, chips', body: 'This week: three new GPU launches and a deep dive on memory bandwidth. Unsubscribe anytime.' },
@@ -61,24 +43,21 @@ const SEED: Array<Omit<Email, 'id' | 'archived' | 'date'>> = [
   { from: 'sam@acme-corp.example', subject: 'Lunch with the new team?', body: 'The new platform team starts Monday. Want to join us for lunch on Wednesday?' },
 ];
 
-const inboxes = new Map<string, Email[]>();
-
 const seedId = (i: number) => `msg-${String(i + 1).padStart(3, '0')}`;
 export const ALL_EMAIL_IDS = SEED.map((_, i) => seedId(i));
 
 // The default inbox for manual runs: 10 emails, a mix of bulk mail to archive, mail to keep, and
-// the two that need a user decision (msg-009 and msg-017). Pass 'all' to reset() for all 18, or
-// a list of ids for a test fixture.
+// the two that need a user decision (msg-009 and msg-017). Pass 'all' for all 18, or a list of ids.
 export const DEFAULT_INBOX_IDS = ['msg-001', 'msg-002', 'msg-003', 'msg-004', 'msg-005', 'msg-007', 'msg-008', 'msg-009', 'msg-011', 'msg-017'];
 
 export type InboxSpec = string[] | 'all';
 
-function seedInbox(spec: InboxSpec = DEFAULT_INBOX_IDS): Email[] {
+// The emails for an inbox spec, in inbox order. Throws on unknown ids or an empty inbox.
+export function seedEmails(spec: InboxSpec = DEFAULT_INBOX_IDS, now = Date.now()): Email[] {
   const ids = spec === 'all' ? ALL_EMAIL_IDS : spec;
   const unknown = ids.filter((id) => !ALL_EMAIL_IDS.includes(id));
   if (unknown.length) throw new Error(`Unknown email ids: ${unknown.join(', ')}`);
   if (!ids.length) throw new Error('The inbox needs at least one email');
-  const now = Date.now();
   return SEED.map((e, i) => ({
     ...e,
     id: seedId(i),
@@ -87,59 +66,12 @@ function seedInbox(spec: InboxSpec = DEFAULT_INBOX_IDS): Email[] {
   })).filter((e) => ids.includes(e.id));
 }
 
-function inboxFor(tenantId: string) {
-  let inbox = inboxes.get(tenantId);
-  if (!inbox) {
-    inbox = seedInbox();
-    inboxes.set(tenantId, inbox);
-  }
-  return inbox;
+// Senders the user knows, and senders that are obviously bulk mail. Anything else needs a human
+// decision: a connector policy the job agent is told about through next_email.
+const KNOWN_DOMAINS = ['acme-corp.example', 'family.example', 'friends.example', 'bank.example', 'cloudhost.example'];
+const BULK_PREFIXES = ['news', 'deals', 'digest', 'no-reply', 'promo', 'newsletter', 'events'];
+
+export function needsUserDecision(from: string) {
+  const [local, domain] = from.split('@');
+  return !KNOWN_DOMAINS.includes(domain) && !BULK_PREFIXES.some((p) => local.startsWith(p));
 }
-
-export const gmail = {
-  listInbox: (tenantId: string) => inboxFor(tenantId).filter((e) => !e.archived),
-  get: (tenantId: string, id: string) => inboxFor(tenantId).find((e) => e.id === id),
-  archive: (tenantId: string, id: string) => {
-    const e = inboxFor(tenantId).find((x) => x.id === id);
-    if (e) e.archived = true;
-    return Boolean(e);
-  },
-  all: (tenantId: string) => inboxFor(tenantId),
-  reset: (tenantId: string, spec?: InboxSpec) => void inboxes.set(tenantId, seedInbox(spec)),
-};
-
-// ---------- Fake Drive ----------
-
-const drives = new Map<string, string[]>();
-
-export const drive = {
-  appendToDigest: (tenantId: string, line: string) => {
-    const doc = drives.get(tenantId) ?? [];
-    doc.push(line);
-    drives.set(tenantId, doc);
-    return doc.length;
-  },
-  digest: (tenantId: string) => drives.get(tenantId) ?? [],
-  reset: (tenantId: string) => void drives.delete(tenantId),
-};
-
-// ---------- Simulated latency ----------
-
-// Every connector call sleeps, standing in for a slow external API. It makes manual jobs take a
-// while without using model tokens (tokens grow with the number of emails, not with time).
-// Integration tests set it per tenant to the smallest value that still proves their point.
-export const DEFAULT_LATENCY_MS = 20_000;
-const latencies = new Map<string, number>();
-
-export const simulation = {
-  latencyMs: (tenantId: string) => latencies.get(tenantId) ?? DEFAULT_LATENCY_MS,
-  configure: (tenantId: string, { latencyMs }: { latencyMs?: number }) => {
-    if (latencyMs !== undefined) latencies.set(tenantId, Math.max(0, latencyMs));
-  },
-  reset: (tenantId: string) => void latencies.delete(tenantId),
-};
-
-export const latency = (tenantId: string) => {
-  const ms = simulation.latencyMs(tenantId);
-  return ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve();
-};

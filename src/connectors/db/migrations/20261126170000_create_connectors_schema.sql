@@ -20,8 +20,9 @@ create table connectors.digest_lines (
   tenant_id text not null,
   email_id text not null,
   line text not null,
-  idempotency_key text not null unique,
-  created_at timestamptz not null default now()
+  idempotency_key text not null,
+  created_at timestamptz not null default now(),
+  unique (tenant_id, idempotency_key)
 );
 create index digest_lines_tenant_email_idx on connectors.digest_lines (tenant_id, email_id);
 
