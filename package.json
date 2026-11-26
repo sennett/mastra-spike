@@ -19,7 +19,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": "24.x"
   },
   "dependencies": {
     "@mastra/core": "1.85.0",
@@ -30,7 +30,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@types/node": "latest",
+    "@types/node": "^24.19.4",
     "mastra": "1.40.1",
     "typescript": "^6.0.3",
     "vitest": "5.1.2"
