@@ -13,7 +13,10 @@
     "test:integration": "bash integration-tests/run.sh",
     "typecheck": "tsc --noEmit",
     "test:integration:quick": "bash integration-tests/run.sh --quick",
-    "lint:deps": "depcruise src --config .dependency-cruiser.cjs"
+    "lint:deps": "depcruise src --config .dependency-cruiser.cjs",
+    "db:up": "docker compose up -d --wait",
+    "db:migrate": "bash scripts/db-migrate.sh",
+    "db:reset": "docker compose down -v --rmi all && docker compose up -d --wait && bash scripts/db-migrate.sh"
   },
   "keywords": [],
   "author": "",
@@ -28,10 +31,15 @@
     "@mastra/libsql": "1.31.1",
     "@mastra/memory": "1.41.2",
     "@mastra/observability": "1.24.2",
+    "@mastra/pg": "1.37.0",
+    "kysely": "0.29.9",
+    "pg": "8.23.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
+    "@types/pg": "8.23.1",
+    "dbmate": "2.38.2",
     "dependency-cruiser": "18.9.0",
     "mastra": "1.40.1",
     "typescript": "^6.0.3",

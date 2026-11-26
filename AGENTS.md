@@ -1,6 +1,13 @@
 This is NOT the Mastra you know. Its APIs, conventions, and file structure have changed since your training data, so don't write Mastra code from memory.
 Before writing code, load the `mastra` skill if it's available, then read the relevant docs in `node_modules/@mastra/<package>/dist/docs/` (start at `SKILL.md`). Follow deprecation notices.
 
+## Workflow: branches and pull requests
+
+- Never commit to `main`. Start every change on its own branch: `feat/…`, `fix/…` or `chore/…`.
+- Commit in reviewable steps on the branch, then push and open a pull request with `gh pr create`.
+- The PR description says what changed and why, and lists the results of `npm run typecheck`, `npm run lint:deps`, `npm test` and `npm run test:integration` (or why one wasn't run).
+- The user reviews and merges. Don't merge your own PR.
+
 ## Layout: one folder per domain
 
 Each top-level folder under `src/` is a domain, with its own Mastra instance, agents and datastores:

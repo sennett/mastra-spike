@@ -1,0 +1,22 @@
+# Local Postgres for all domains. Each domain uses its own schemas in this one database:
+#   interface_multi_chat (+ _mastra, _mastra_trace), job_executor (+ _mastra, _mastra_trace), connectors.
+# App schemas are created by dbmate migrations (npm run db:migrate); Mastra schemas by @mastra/pg.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: mastra_spike
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d mastra_spike']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
