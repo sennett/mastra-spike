@@ -5,8 +5,9 @@
 //   same call, which re-checks the token, so resuming without connecting just suspends again.
 // - Every call sleeps (the simulated API latency). If the run is aborted meanwhile (e.g. its job was
 //   cancelled), the tool stops before writing anything.
-// - Writes are safe to repeat: a durable run recovered after a crash can run the same tool call
-//   again. Archiving twice is harmless; keeping uses an idempotency key built from the tool call id.
+// - Writes are safe to repeat. A durable run recovered after a crash can run the same tool call
+//   again, and the model may also repeat itself with a new tool call. So the key is built from the
+//   effect, not the call: an email is kept at most once, and an email already handled is left alone.
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { needsUserDecision, type ConnectorName } from './fixtures';
@@ -74,7 +75,13 @@ export function createConnectorTools(store: ConnectorsStore) {
         const state = await store.state(tenantId);
         const archived = state.emails.filter((e) => e.archived);
         const kept = state.emails.filter((e) => e.kept && !e.archived);
-        return { done: true, archivedCount: archived.length, keptCount: kept.length, keptDigest: state.digest };
+        return {
+          done: true,
+          note: 'Every email has been handled: the task is finished. Finish the job now with your summary.',
+          archivedCount: archived.length,
+          keptCount: kept.length,
+          keptDigest: state.digest,
+        };
       }
       const { email, remaining } = next;
       return {
@@ -104,14 +111,18 @@ export function createConnectorTools(store: ConnectorsStore) {
 
       const email = await store.getEmail(tenantId, emailId);
       if (!email) return { ok: false, error: `No email with id ${emailId}` };
+      const handled = (await store.state(tenantId)).emails.find((e) => e.id === emailId);
+      if (handled?.archived || handled?.kept) {
+        return { ok: true, alreadyHandled: true, emailId, note: 'This email was already handled. Call next_email for the next one.' };
+      }
 
       await sleepFor(store, tenantId, ctx?.abortSignal);
       if (action === 'archive') {
         await store.archive(tenantId, emailId);
       } else {
-        // Same tool call -> same key, so a repeated call after crash recovery adds the line once.
-        const key = `process_email:${emailId}:${ctx?.agent?.toolCallId ?? 'no-tool-call-id'}`;
-        await store.keep(tenantId, emailId, `${email.date} | ${email.from} | ${summary}`, key);
+        // One digest line per email, whatever the tool call: a repeat (recovery replay, or the model
+        // asking again) adds nothing.
+        await store.keep(tenantId, emailId, `${email.date} | ${email.from} | ${summary}`, `keep:${emailId}`);
       }
       return { ok: true, emailId, action, subject: email.subject };
     },

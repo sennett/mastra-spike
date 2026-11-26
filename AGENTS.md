@@ -10,33 +10,70 @@ Before writing code, load the `mastra` skill if it's available, then read the re
 
 ## Layout: one folder per domain
 
-Each top-level folder under `src/` is a domain, with its own Mastra instance, agents and datastores:
+Each top-level folder under `src/` is a domain. `index.ts` is its **public interface**: the only module other domains may import.
 
-- `src/interface-multi-chat/`: the chat domain. `index.ts` is its Mastra instance and the server entry (`mastra dev --dir src/interface-multi-chat`). It holds the chat agent, the chat datastore (`chat.db`, `chat.duckdb`), and the tools that drive the Job Executor.
-- `src/job-executor/`: the Job Executor. `index.ts` is its **public interface**; `mastra.ts` is its own Mastra instance (`inboxTriageAgent`, `overlapAgent`, `job-executor.db`, `job-executor.duckdb`). It also holds the jobs page and `/jobs-executor/*` routes (`http/`), which the chat server mounts.
+- `src/interface-multi-chat/`: the chat domain and the server entry (`index.ts`, run with `mastra dev --dir src/interface-multi-chat`).
+  - It holds the chat agent (durable), its tools that drive the Job Executor, and the tool-call ledger.
+  - The server mounts the other domains' routes and pages.
+- `src/job-executor/`: the Job Executor. It's generic and knows nothing about what a job does.
+  - `mastra.ts` is its composition root: the job store, the executor, one durable job agent, its tools, and its own Mastra instance.
+  - `http/` holds the jobs page and the `/jobs-executor/*` routes.
+- `src/connectors/`: the simulated external services (Gmail, Google Drive), their tokens, their agent tools, and the connectors page and `/connectors/*` routes.
 
-Register a domain's agents, tools, workflows and scorers in that domain's own Mastra instance. For now both domains run in one process (the chat server); later they become separate services talking over HTTP.
+Dependencies today: chat → job-executor → connectors, and chat → connectors (to mount its routes). Register a domain's agents, tools, workflows and scorers in that domain's own Mastra instance. For now everything runs in one process (the chat server); later the domains become separate services talking over HTTP.
 
 Dependency rules, checked statically by `npm run lint:deps` (dependency-cruiser, `.dependency-cruiser.cjs`):
 
 - A domain may use another domain only through its public interface, `src/<domain>/index.ts`.
-- Domains may not depend on each other in both directions. Today chat depends on the Job Executor, never the reverse.
+- Domains may not depend on each other in both directions.
 - No import cycles between files, including inside a domain. Type-only imports count.
 
 The server bundler drops side-effect-only imports (`import './x'`), so initialise things through explicit, used references. See `jobExecutor.attach(...)` in `src/job-executor/index.ts`.
 Use the `dev` and `build` scripts in `package.json`, not `mastra dev` or `mastra build` directly.
 
+## Data: Postgres, one schema per concern
+
+Local Postgres runs in docker compose: `npm run db:up`, then `npm run db:migrate`. Everything uses `DATABASE_URL` (default `postgres://postgres:postgres@localhost:5432/mastra_spike`).
+
+| Domain | App schema: ours, dbmate migrations in `src/<domain>/db/migrations` | Mastra schema: `@mastra/pg` creates and owns it | Traces: `@mastra/pg` |
+|---|---|---|---|
+| chat | `interface_multi_chat` (tool-call ledger) | `interface_multi_chat_mastra` | `interface_multi_chat_mastra_trace` |
+| Job Executor | `job_executor` (jobs, runs, events) | `job_executor_mastra` | `job_executor_mastra_trace` |
+| connectors | `connectors` (inbox, digest, tokens, settings) | | |
+
+- **Application code:** uses Kysely, through `src/<domain>/db/index.ts`. Never write to another domain's schema.
+- **New tables and columns:** add a new dbmate migration with `npx dbmate new <name>` in the domain's migrations folder. Don't edit a migration that has been merged.
+- **Mastra's schemas:** never migrate these yourself. `PostgresStore` creates and upgrades them on startup.
+- **`npm run db:reset`:** throws the whole local database away (container, volume and image), recreates it and migrates. It never drops schemas by hand.
+- **The `mastra_spike_test` database:** used only by `npm run test:db`. Test data must never be visible to the running app, which recovers every active job it finds on startup.
+
+## Durable runs and restarts
+
+The chat agent and the job agent are durable (`createDurableAgent`): every run is checkpointed in Postgres.
+
+- **After a restart:**
+  - The chat server's Mastra recovers interrupted chat turns (`recovery: 'auto'`).
+  - The Job Executor recovers its own jobs in `recoverJobs()`. Its own `jobs` table is the source of truth: only the current run of an active job is ever recovered.
+- **Tools must be safe to repeat.** A recovered run can run a tool call again with the same `toolCallId`.
+  - Writes to our own data use an idempotency key built from it (see `process_email`'s digest line).
+  - Chat tools go through the tool-call ledger (`once()` in `src/interface-multi-chat/ledger.ts`).
+- **Runs belong to jobs.** The Job Executor chooses each run's id and records it (`job_runs`, `jobs.current_run_id`) before starting it.
+
 ## Testing
 
 Run `nvm use` first (`.nvmrc` pins Node 24).
 
-- After any change under `src/`, run `npm run typecheck && npm run lint:deps && npm test`. The unit tests (vitest) run offline in under a second; keep them passing.
-- When you change executor or agent behaviour, also run `npm run test:integration` (or `npm run test:integration:quick` for the chat-driven scripts only) against a running dev server (`npm run dev`). These scripts call the real Groq models and use the free-tier token budget (the job agent's model allows 200k tokens a day), so don't run them on every edit. See `integration-tests/README.md`.
-- In integration scripts, set up the smallest inbox and shortest tool sleep that still prove the script's point, and say why in a comment at the top of the script.
+- **After any change under `src/`:** run `npm run typecheck && npm run lint:deps && npm test`. The unit tests (vitest) run offline in a second or two.
+- **After a change to a store, migration or ledger:** also run `npm run test:db`. It needs `npm run db:up`, and migrates the test database itself.
+- **After a change to executor or agent behaviour:** also run `npm run test:integration` against a running dev server (`npm run dev`), or `npm run test:integration:quick` for the chat-driven scripts only.
+  - These call the real Groq models and use the free-tier token budget; the job agent's model allows 200k tokens a day. Don't run them on every edit.
+  - See `integration-tests/README.md`.
+- **Integration script setup:** use the smallest inbox and shortest tool sleep that still prove the script's point, and say why in a comment at the top of the script.
 
 Where tests go:
 
-- `src/job-executor/executor.{lifecycle,interrupts,overlap}.test.ts` test the **generic** Jobs Executor: job lifecycle, interrupts and clarifications, overlap detection and resolution. Use the fakes in `src/job-executor/test-support/fakes.ts` (fake `Mastra`, fake agents whose runs the test ends, generic `read_store`/`write_store` tools). Keep email concepts out of these suites; the job agent will later run other job types.
-- `src/job-executor/inbox-triage.work-queue.test.ts` holds everything specific to the inbox-triage job: emails, totals, processed ids, `queueDrained`, connector tokens, the inbox tools. Keep it separate so it can be extracted, or replaced by a generic "job progress" concept. `src/job-executor/inbox-triage.connectors.test.ts` covers the simulated connectors: inbox fixtures and the per-tenant tool sleep.
-- `src/interface-multi-chat/tools/job-tools.test.ts` covers the chat agent's job tools against the Job Executor's interface, mocked with `vi.mock('../../job-executor')`. For example: `create_job` asking the user itself (by suspending) when a new job overlaps an active one. Tests follow the same dependency rules as the code, so chat tests never import Job Executor internals.
-- `markWorkDone()` in the fakes is the only place generic tests touch the work queue (it sets `queueDrained`). Change it there when job completion becomes generic.
+- **`src/job-executor/executor.{lifecycle,interrupts,overlap,recovery}.test.ts`:** test the **generic** Job Executor against an in-memory `JobStore` and a fake durable agent whose runs the test ends (`src/job-executor/test-support/fakes.ts`). Keep job-type concepts (emails etc.) out of them.
+- **`src/job-executor/tools.test.ts`:** the executor's own tools and the job gate.
+- **Store contract suites (`*.contract.ts`):** run against the in-memory store (`*.test.ts`) and the Postgres one (`*.db.test.ts`), so the two can't drift apart. Add new store behaviour to the contract, not to one implementation's tests.
+- **`src/connectors/*.test.ts`:** the simulated services and their tools.
+- **`src/interface-multi-chat/tools/job-tools.test.ts`:** the chat's job tools against the Job Executor's interface, mocked with `vi.mock('../../job-executor')`, and the ledger. Tests follow the same dependency rules as the code.

@@ -11,7 +11,7 @@
 set -u
 cd "$(dirname "$0")"
 B=localhost:4111/jobs-executor
-ALL=(drive-job.sh chat-control-test.sh overlap-test.sh overlap-choices-test.sh)
+ALL=(drive-job.sh chat-control-test.sh overlap-test.sh overlap-choices-test.sh restart-test.sh)
 QUICK=(chat-control-test.sh overlap-test.sh overlap-choices-test.sh)
 if [ "${1:-}" = "--quick" ]; then SCRIPTS=("${QUICK[@]}"); else SCRIPTS=("${@:-${ALL[@]}}"); fi
 
@@ -35,8 +35,8 @@ for script in "${SCRIPTS[@]}"; do
   bash "$script" || status=1
 done
 cancel_active_jobs
-# Put the manual defaults back, so the jobs page isn't left with a test inbox.
-curl -s -X POST "$B/reset" -H 'content-type: application/json' -d '{}' >/dev/null
+# Put the manual defaults back, so the connectors aren't left with a test inbox.
+curl -s -X POST "localhost:4111/connectors/reset" -H 'content-type: application/json' -d '{}' >/dev/null
 echo
 if [ $status -eq 0 ]; then echo "ALL PASSED"; else echo "SOME FAILED"; fi
 exit $status

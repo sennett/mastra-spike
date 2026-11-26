@@ -1,6 +1,7 @@
 # Start, pause and cancel a job through chat. Each turn must get a reply and call the right tool.
 . "$(dirname "$0")/lib.sh"
-processed() { curl -s $B/state | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]);console.log(j?j.processed:0)})' "$1"; }
+# Emails handled so far, from the connectors' state (jobs have no progress of their own).
+processed() { handled; }
 waitfor() { for i in $(seq 1 480); do eval "$1" && return 0; sleep 0.5; done; fail "timed out waiting for: $1"; return 1; }
 
 # Test config: the smallest inbox and shortest sleep that still prove the point.

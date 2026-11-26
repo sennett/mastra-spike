@@ -100,6 +100,20 @@ describe('completion', () => {
     ]);
   });
 
+  it("tells a continuation run the answers the user already gave, so it doesn't ask again", async () => {
+    const { executor, createJob, jobAgent } = setupExecutor();
+    const id = await createJob();
+    await jobAgent.lastRun().suspend({ kind: 'clarification', scope: 'item-7', reason: 'Keep item 7?' });
+    await executor.resumeJob(id, 'Keep it');
+    await flush();
+
+    await jobAgent.lastRun().fail(new Error('rate limited')); // the resumed run dies; a new run continues
+
+    const message = jobAgent.lastRun().input[0].content;
+    expect(message).toContain('Continue the task');
+    expect(message).toMatch(/already answered[\s\S]*Keep item 7\?[\s\S]*Keep it/);
+  });
+
   it('starts a new run after one fails', async () => {
     const { createJob, job, store, jobAgent } = setupExecutor();
     const id = await createJob();

@@ -33,9 +33,12 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
     registerApiRoute('/jobs-executor/jobs', {
       method: 'POST',
       handler: async (c) => {
-        const { prompt } = await c.req.json<{ prompt?: string }>().catch(() => ({}) as { prompt?: string });
+        // prompt: what the job is for (compared to find overlaps); instructions: how to do it (optional).
+        const { prompt, instructions } = await c.req
+          .json<{ prompt?: string; instructions?: string }>()
+          .catch(() => ({}) as { prompt?: string; instructions?: string });
         if (!prompt) return c.json({ error: 'prompt is required' }, 400);
-        const jobId = await executor.createJob({ prompt, tenantId });
+        const jobId = await executor.createJob({ prompt, tenantId, instructions });
         return c.json({ jobId, interrupt: (await executor.getJob(jobId))?.interrupt ?? null });
       },
     }),

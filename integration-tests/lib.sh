@@ -6,6 +6,7 @@
 
 API=localhost:4111/api/agents/agent
 B=localhost:4111/jobs-executor
+C=localhost:4111/connectors
 THREAD="${THREAD:-it-$(basename "$0" .sh)-$(date +%s)}"
 FAILURES=0
 LAST=$(mktemp)            # JSON summary of the last turn
@@ -19,8 +20,8 @@ fail() { echo "   FAIL: $*"; FAILURES=$((FAILURES + 1)); }
 # Each script passes the smallest inbox and shortest sleep that still prove its point.
 setup_inbox() {
   local out
-  out=$(curl -s -X POST "$B/reset" -H 'content-type: application/json' -d "{\"emails\":$1,\"latencyMs\":$2}")
-  curl -s -X POST "$B/connectors/drive/grant" >/dev/null
+  out=$(curl -s -X POST "$C/reset" -H 'content-type: application/json' -d "{\"emails\":$1,\"latencyMs\":$2}")
+  curl -s -X POST "$C/drive/grant" >/dev/null
   echo "   setup: inbox $1, tool sleep $2 ms -> $out"
 }
 pass() { echo "   ok: $*"; }
@@ -116,6 +117,10 @@ expect_state() {
   local s; s=$(job_state "$1")
   if [ "$s" = "$2" ]; then pass "$1 is $2"; else fail "expected $1 to be $2, it is $s"; fi
 }
+
+# handled: how many emails have been handled (archived, or kept in the Drive digest). Jobs have no
+# progress of their own; the connectors' state is what the work actually changed.
+handled() { curl -s "$C/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).emails.filter(e=>e.archived||e.kept).length))'; }
 
 # newest_job: id of the most recently created job.
 newest_job() { curl -s "$B/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).jobs[0]?.id??""))'; }

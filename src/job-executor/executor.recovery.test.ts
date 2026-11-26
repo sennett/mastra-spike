@@ -142,6 +142,28 @@ describe('recoverJobs', () => {
     expect(fresh.jobAgent.recover).not.toHaveBeenCalled();
   });
 
+  it('retries, rather than starting a new run, when the recovered run reports it is still claimed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { store, old, restart } = restartable();
+    const id = await old.createJob();
+    const runId = old.jobAgent.lastRun().runId;
+
+    const fresh = restart({ recoveryRetryMs: 1_000 });
+    fresh.jobAgent.activeRunIds = [runId];
+    await fresh.executor.recoverJobs();
+    await flush();
+    // What Mastra reports, without an error code, while the dead process's claim hasn't lapsed yet.
+    await fresh.jobAgent.lastRun().fail(
+      new Error(`Durable run ${runId} is still being executed. Retry once it stops, or call recover(runId, { force: true }) to take it over.`),
+    );
+
+    expect(fresh.jobAgent.stream).not.toHaveBeenCalled(); // no continuation run
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(fresh.jobAgent.recover).toHaveBeenCalledTimes(2);
+    expect((await store.getJob(id))!.currentRunId).toBe(runId);
+  });
+
   it('retries a run another process still claims, once the claim can have lapsed', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { store, old, restart } = restartable();

@@ -56,6 +56,7 @@ describe('next_email', () => {
     const out = await call('next_email', {});
 
     expect(out).toMatchObject({ done: true, archivedCount: 2, keptCount: 1 });
+    expect(out.note).toMatch(/task is finished/);
     expect(out.keptDigest).toEqual([expect.stringContaining('Review the Q3 doc.')]);
   });
 });
@@ -79,6 +80,26 @@ describe('process_email', () => {
     await call('process_email', input, { toolCallId: 'call-42' });
     await call('process_email', input, { toolCallId: 'call-42' });
     expect((await store.state(TENANT)).digest).toHaveLength(1);
+  });
+
+  it('keeps an email only once, even from a different tool call (e.g. the model repeats itself after recovery)', async () => {
+    await store.setToken(TENANT, 'drive', true);
+    const input = { emailId: 'msg-002', action: 'keep', summary: 'Review the Q3 doc.' };
+    await call('process_email', input, { toolCallId: 'call-1' });
+    const again = await call('process_email', input, { toolCallId: 'call-2' });
+
+    expect((await store.state(TENANT)).digest).toHaveLength(1);
+    expect(again).toMatchObject({ ok: true, alreadyHandled: true });
+  });
+
+  it('does nothing to an email that was already handled, and says so', async () => {
+    await call('process_email', { emailId: 'msg-001', action: 'archive', summary: 's' });
+    await store.setToken(TENANT, 'drive', true);
+
+    const out = await call('process_email', { emailId: 'msg-001', action: 'keep', summary: 's' });
+
+    expect(out).toMatchObject({ ok: true, alreadyHandled: true });
+    expect((await store.state(TENANT)).digest).toEqual([]);
   });
 
   it('keep without a Drive token: suspends for permission and changes nothing', async () => {

@@ -124,6 +124,14 @@ export interface JobExecutorOptions {
 
 const OVERLAP_CHECK_TIMEOUT_MS = 20_000;
 
+// Recovering a run that the process which died still claims fails until the claim lapses (~15s).
+// Mastra reports it with a code (DURABLE_AGENT_RUN_ACTIVE / _EXECUTION_CONFLICT) when it throws, but
+// only as a message when the error comes through the run's stream.
+function stillClaimed(error: unknown) {
+  const e = error as { code?: string; message?: string } | undefined;
+  return /RUN_ACTIVE|EXECUTION_CONFLICT/.test(e?.code ?? '') || /still being executed|claim/i.test(e?.message ?? '');
+}
+
 export class JobExecutor {
   private mastra: Mastra | null = null;
   private listeners = new Set<InterruptListener>();
@@ -375,8 +383,13 @@ export class JobExecutor {
     const runId = randomUUID();
     await this.store.startRun({ runId, jobId: id, reason });
     const task = job.instructions ? `${job.prompt}\n\n${job.instructions}` : job.prompt;
-    const message =
-      reason === 'start' ? `Job ${id}. Task: ${task}` : `Job ${id}. Continue the task where it left off. Task: ${task}`;
+    let message = `Job ${id}. Task: ${task}`;
+    if (reason === 'continue') {
+      // A new run doesn't remember what an earlier run asked; hand it the answers so it doesn't ask again.
+      const answered = (await this.answeredQuestions(id)).map((qa) => `- Q: ${qa.question}\n  A: ${qa.answer}`);
+      message = `Job ${id}. Continue the task where it left off. Task: ${task}`;
+      if (answered.length) message += `\n\nThe user already answered these questions; follow the answers and don't ask again:\n${answered.join('\n')}`;
+    }
     const { options, suspended } = this.runOptions(job, runId);
     this.watch(id, runId, this.agent().stream([{ role: 'user', content: message }], { ...options, runId }), suspended);
   }
@@ -450,9 +463,7 @@ export class JobExecutor {
     const job = await this.store.getJob(id);
     // A cancelled job ignores whatever its run did; a superseded run is ignored too.
     if (!job || job.state === 'Cancelled' || job.currentRunId !== runId) return;
-    if (error && isRecovery && /ACTIVE|CONFLICT|claim/i.test(String((error as any)?.code ?? (error as any)?.message ?? ''))) {
-      return this.retryRecovery(id, runId, error);
-    }
+    if (error && isRecovery && stillClaimed(error)) return this.retryRecovery(id, runId, error);
 
     if (!error && (finishReason === 'suspended' || suspended.payload)) {
       await this.store.updateRun(runId, { status: 'suspended' });
@@ -480,6 +491,20 @@ export class JobExecutor {
     await this.store.updateJob(id, { restartsWithoutToolCalls: idle });
     await this.log(id, 'restarted', `${why}; continuing with a new run${idle ? ` (${idle}/${this.maxRestarts} without progress)` : ''}`);
     await this.startRun(id, 'continue');
+  }
+
+  // The clarification questions the job asked and the user's answers, from its events, in order.
+  private async answeredQuestions(id: JobId) {
+    const pairs: Array<{ question: string; answer: string }> = [];
+    let question: string | null = null;
+    for (const e of await this.store.listEvents(id)) {
+      if (e.type === 'interrupt' && e.message.startsWith('clarification: ')) question = e.message.slice('clarification: '.length);
+      else if (e.type === 'resumed' && e.message.startsWith('Resumed with answer: ') && question !== null) {
+        pairs.push({ question, answer: e.message.slice('Resumed with answer: '.length) });
+        question = null;
+      }
+    }
+    return pairs;
   }
 
   // The result is the agent's summary, plus the answers the user gave along the way.
