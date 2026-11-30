@@ -4,8 +4,13 @@ Before writing code, load the `mastra` skill if it's available, then read the re
 ## Workflow: branches and pull requests
 
 - Never commit to `main`. Start every change on its own branch: `feat/…`, `fix/…` or `chore/…`.
-- Commit in reviewable steps on the branch, then push and open a pull request with `gh pr create`.
-- The PR description says what changed and why, and lists the results of `npm run typecheck`, `npm run lint:deps`, `npm test` and `npm run test:integration` (or why one wasn't run).
+- Commit in reviewable steps on the branch.
+- **Before opening the PR, verify the branch end to end.** Do this for every change, including refactors and moves that look behaviour-free:
+  1. Restart the dev server on the branch: `npx bgproc stop -n mastra-spike`, then `npx bgproc start -n mastra-spike -w 120 -- npm run dev`. A server that was already running doesn't count. Check it answers: `curl -sf -o /dev/null localhost:4111/api/agents`.
+  2. Run every suite and get it passing: `npm run typecheck`, `npm run lint:deps`, `npm test`, `npm run test:db` (after `npm run db:up`) and `npm run test:integration` against that server.
+  3. If a suite can't run (e.g. Groq is rate-limited), don't open the PR. Tell the user and ask how to proceed.
+- Then push and open a pull request with `gh pr create`.
+- The PR description says what changed and why, and lists the result of each step above.
 - The user reviews and merges. Don't merge your own PR.
 
 ## Layout: one folder per domain
@@ -71,7 +76,7 @@ Run `nvm use` first (`.nvmrc` pins Node 24).
 
 - **After any change under `src/`:** run `npm run typecheck && npm run lint:deps && npm test`. The unit tests (vitest) run offline in a second or two.
 - **After a change to a store, migration or ledger:** also run `npm run test:db`. It needs `npm run db:up`, and migrates the test database itself.
-- **After a change to executor or agent behaviour:** also run `npm run test:integration` against a running dev server (`npm run dev`), or `npm run test:integration:quick` for the chat-driven scripts only.
+- **After a change to executor or agent behaviour:** also run `npm run test:integration` against a running dev server (`npm run dev`), or `npm run test:integration:quick` for the chat-driven scripts only. Before opening a PR, the full suite always runs (see Workflow).
   - These call the real Groq models and use the free-tier token budget; the job agent's model allows 200k tokens a day. Don't run them on every edit.
   - See `integration-tests/README.md`.
 - **Integration script setup:** use the smallest inbox and shortest tool sleep that still prove the script's point, and say why in a comment at the top of the script.
