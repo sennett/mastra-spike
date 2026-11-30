@@ -1,20 +1,69 @@
 ---
 name: pr-review
-description: "Review a pull request in this repo against its architecture checklist: agent efficacy, domain clarity, database performance, code correctness and tests, consistency, and tenant isolation. Posts the findings as one GitHub review with inline comments, so the agent working on the PR can pick them up. Use when asked to review a PR, or to check a branch before opening one."
+description: "Review a pull request in this repo against its architecture checklist: agent efficacy, domain clarity, database performance, code correctness and tests, consistency, and tenant isolation. Posts the findings as one GitHub review with inline comments, so the agent working on the PR can pick them up. On a re-review, checks the earlier review threads against the new code and resolves the ones the author has addressed. Use when asked to review or re-review a PR, or to check a branch before opening one."
 ---
 
 # PR review
 
 Review a pull request against this repo's checklist, then post the findings as **one GitHub review with inline comments**. The agent that owns the PR reads those comments and fixes them, so every comment has to make sense on its own.
 
+**Mark everything you post.** The skill, the author agent and the user usually post from the same GitHub account, so authorship can't tell them apart. Start every comment, reply and review body you post with this line on its own:
+
+```
+**author: pr-review skill**
+```
+
+It tells humans and agents who wrote the comment, and it's how a later run finds its own threads (step 2).
+
 ## 1. Get the code
 
 - `gh pr view <n> --json title,body,headRefName,headRefOid,files` for what changed and why.
 - Clone or check out the head branch somewhere that won't disturb another agent's working tree: use `git worktree add` or a scratch clone, never the clone the PR's author is working in.
 - Read **AGENTS.md first**: it's the contract the code is checked against. Then read every changed file in full, not just the diff hunks. Most findings come from how files relate to each other (a migration next to the queries that use it, a tool next to the agent instructions that describe it).
-- `gh pr diff <n> > pr.diff`: you need it to place inline comments (step 4).
+- `gh pr diff <n> > pr.diff`: you need it to place inline comments (step 5).
 
-## 2. Checklist
+## 2. Follow up on earlier reviews
+
+If the PR already has review threads from an earlier run of this skill, settle them before looking for new findings. Skip this step on a PR's first review.
+
+- List the threads with GraphQL (the REST API doesn't expose threads or their resolved state):
+
+```bash
+gh api graphql -F owner=<owner> -F repo=<repo> -F n=<n> -f query='
+query($owner: String!, $repo: String!, $n: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $n) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 50) { nodes { author { login } body createdAt } }
+        }
+      }
+    }
+  }
+}'
+```
+
+- Your threads are the unresolved ones whose first comment starts with `**author: pr-review skill**`. Don't go by the GitHub author, which is usually the same account for everyone. Leave every other thread alone, even one that looks like a review finding.
+- For each of your threads, decide from the **current code at the head commit** whether it's addressed. For context, read the replies in the thread and `git log <reviewed>..<headRefOid>`, where `<reviewed>` is the `commit_id` of your last review (`gh api repos/<owner>/<repo>/pulls/<n>/reviews`). Don't take "fixed" on trust.
+  - **Addressed:** the fix is in, and so is the test the comment asked for (or an equivalent one). A different fix that removes the failure scenario counts.
+  - **Answered:** the author replied with a reason not to change it, and the reason holds up against the code. Treat this as addressed.
+  - **Not addressed:** anything else, including a partial fix or a missing test. An outdated thread (`isOutdated`) only means the lines moved; check the code it was about.
+- Resolve each addressed thread: a one-line reply saying what fixed it (the commit and, if it moved, the file:line), then resolve it.
+
+```bash
+gh api graphql -F thread=<id> -F body=$'**author: pr-review skill**\n\nFixed in <sha>: <what changed>.' -f query='
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } }
+}'
+gh api graphql -F thread=<id> -f query='
+mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }'
+```
+
+- Leave a thread that isn't addressed open, and reply only if you have something new to tell the author: what's still missing, concretely. Don't restate the original comment.
+- Don't raise a still-open thread's finding again as a new comment in step 5.
+
+## 3. Checklist
 
 Check each area. For each finding, note the file, the line, what's wrong, a concrete failure scenario, and the fix.
 
@@ -50,7 +99,7 @@ Check each area. For each finding, note the file, the line, what's wrong, a conc
 - Public interface functions take `(tenantId, id)`, not just an id that a model or a URL supplies.
 - Later, when the app is multi-tenant: every route requires a valid claim that gives the tenant ID.
 
-## 3. Rank
+## 4. Rank
 
 Order the findings most severe first:
 1. **Must fix:** data loss, duplicate side effects, races that overwrite state, failing happy-path integration tests.
@@ -62,13 +111,14 @@ Order the findings most severe first:
 
 Verify each finding against the code before posting it. Drop anything you can't point to a line for.
 
-## 4. Post to the PR
+## 5. Post to the PR
 
 Post **one review** with inline comments, not many separate comments. That sends one notification and keeps the review together.
 
 - Inline comments can only go on lines that appear in the diff (added or context lines, right side). Parse `pr.diff` and check every comment's `(path, line)` before posting. If a line isn't in the diff, put the comment on a related line in a file that is, and name the original location in the text.
-- Each comment body: `**[<Area>] <claim>**`, then the failure scenario, then `**Fix:**` with a concrete change, plus the test to add. Write it so the agent fixing it needs nothing else.
-- The review body: a short overall verdict, the must-fix list with file:line, what to do next, and what can wait for a follow-up PR.
+- Each comment body: the `**author: pr-review skill**` line, then `**[<Area>] <claim>**`, then the failure scenario, then `**Fix:**` with a concrete change, plus the test to add. Write it so the agent fixing it needs nothing else.
+- The review body: the `**author: pr-review skill**` line, then a short overall verdict, the must-fix list with file:line, what to do next, and what can wait for a follow-up PR. On a re-review, also say how many earlier threads you resolved and list the ones still open.
+- If a re-review finds nothing new, don't post an empty review: the replies and resolutions from step 2 are enough.
 - Build the payload as JSON and post it:
 
 ```bash
@@ -80,4 +130,4 @@ gh api -X POST repos/<owner>/<repo>/pulls/<n>/reviews --input review.json
 - Use `event: "COMMENT"`. Approving or requesting changes is the user's call.
 - If the API returns 422, a comment's line isn't in the diff: fix that line and post again. Don't post the comments one at a time instead.
 
-Finally, give the user the review URL and the must-fix list in a few lines.
+Finally, give the user the review URL, the must-fix list, and (on a re-review) which threads you resolved and which are still open, in a few lines.
