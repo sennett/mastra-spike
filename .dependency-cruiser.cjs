@@ -16,8 +16,15 @@ module.exports = {
       name: 'only-public-interface',
       severity: 'error',
       comment: "Import another domain only through its public interface (src/<domain>/index.ts), never its internals.",
-      from: { path: '^src/([^/]+)/' },
+      from: { path: '^src/([^/]+)/', pathNot: '^src/[^/]+/persistence/' },
       to: { path: '^src/[^/]+/', pathNot: ['^src/$1/', '^src/[^/]+/index\\.ts$'] },
+    },
+    {
+      name: 'only-public-interface-from-persistence',
+      severity: 'error',
+      comment: 'Persistence folders may also use the shared Postgres helper, src/shared/persistence/index.ts, but no other internals.',
+      from: { path: '^src/([^/]+)/persistence/' },
+      to: { path: '^src/[^/]+/', pathNot: ['^src/$1/', '^src/[^/]+/index\\.ts$', '^src/shared/persistence/index\\.ts$'] },
     },
     {
       name: 'no-bidirectional-domains',
@@ -32,9 +39,10 @@ module.exports = {
       severity: 'error',
       comment:
         "App-level persistence lives in src/<domain>/persistence/: only files there may use Kysely or pg. " +
+        "That includes the shared Kysely helper (src/shared/persistence). " +
         "Mastra's own storage (@mastra/pg, which creates and owns the *_mastra schemas) is exempt.",
       from: { path: '^src/', pathNot: '^src/[^/]+/persistence/' },
-      to: { path: '^node_modules/(@types/)?(kysely|pg)/' },
+      to: { path: '^node_modules/(@types/)?(kysely|pg|pg-[^/]+)/' },
     },
     {
       name: 'persistence-through-its-index',

@@ -1,7 +1,7 @@
 // The Postgres JobStore, for the app: Kysely access to the `job_executor` schema (created by this
 // domain's dbmate migrations, in ./migrations) and the adapter on top of it.
 import type { ColumnType, Generated } from 'kysely';
-import { createSchemaDb } from '../../shared';
+import { createSchemaDb } from '../../shared/persistence';
 import { isFinalRunStatus, type JobEvent, type JobPatch, type JobRecord, type JobStore, type RunRecord } from './istore';
 
 export const JOB_EXECUTOR_SCHEMA = 'job_executor';

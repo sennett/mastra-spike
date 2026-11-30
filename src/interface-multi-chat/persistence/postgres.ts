@@ -1,7 +1,7 @@
 // Kysely access to the interface_multi_chat schema (created by this domain's dbmate migrations, in
 // ./migrations): the connection and table types every use case in this folder (ledger.ts) builds on.
 import type { ColumnType } from 'kysely';
-import { createSchemaDb } from '../../shared';
+import { createSchemaDb } from '../../shared/persistence';
 
 export const INTERFACE_MULTI_CHAT_SCHEMA = 'interface_multi_chat';
 

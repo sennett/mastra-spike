@@ -1,7 +1,7 @@
 // The Postgres ConnectorsStore, for the app: Kysely access to the `connectors` schema (created by this
 // domain's dbmate migrations, in ./migrations) and the adapter on top of it.
 import { sql, type Generated } from 'kysely';
-import { createSchemaDb } from '../../shared';
+import { createSchemaDb } from '../../shared/persistence';
 import { CONNECTORS, DEFAULT_GRANTS, DEFAULT_LATENCY_MS, seedEmails, type ConnectorName, type Email, type InboxSpec } from '../fixtures';
 import type { ConnectorsStore } from './istore';
 
