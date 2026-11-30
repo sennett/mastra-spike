@@ -7,6 +7,14 @@ description: "Review a pull request in this repo against its architecture checkl
 
 Review a pull request against this repo's checklist, then post the findings as **one GitHub review with inline comments**. The agent that owns the PR reads those comments and fixes them, so every comment has to make sense on its own.
 
+**Mark everything you post.** The skill, the author agent and the user usually post from the same GitHub account, so authorship can't tell them apart. Start every comment, reply and review body you post with this line on its own:
+
+```
+**author: pr-review skill**
+```
+
+It tells humans and agents who wrote the comment, and it's how a later run finds its own threads (step 2).
+
 ## 1. Get the code
 
 - `gh pr view <n> --json title,body,headRefName,headRefOid,files` for what changed and why.
@@ -36,7 +44,7 @@ query($owner: String!, $repo: String!, $n: Int!) {
 }'
 ```
 
-- Your threads are the unresolved ones whose first comment starts with `**[<Area>]`. Don't go by author: the reviewer and the author agent usually post as the same GitHub account. Leave other people's threads alone.
+- Your threads are the unresolved ones whose first comment starts with `**author: pr-review skill**`. Don't go by the GitHub author, which is usually the same account for everyone. Leave every other thread alone, even one that looks like a review finding.
 - For each of your threads, decide from the **current code at the head commit** whether it's addressed. For context, read the replies in the thread and `git log <reviewed>..<headRefOid>`, where `<reviewed>` is the `commit_id` of your last review (`gh api repos/<owner>/<repo>/pulls/<n>/reviews`). Don't take "fixed" on trust.
   - **Addressed:** the fix is in, and so is the test the comment asked for (or an equivalent one). A different fix that removes the failure scenario counts.
   - **Answered:** the author replied with a reason not to change it, and the reason holds up against the code. Treat this as addressed.
@@ -44,7 +52,7 @@ query($owner: String!, $repo: String!, $n: Int!) {
 - Resolve each addressed thread: a one-line reply saying what fixed it (the commit and, if it moved, the file:line), then resolve it.
 
 ```bash
-gh api graphql -F thread=<id> -F body='Fixed in <sha>: <what changed>.' -f query='
+gh api graphql -F thread=<id> -F body=$'**author: pr-review skill**\n\nFixed in <sha>: <what changed>.' -f query='
 mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } }
 }'
@@ -108,8 +116,8 @@ Verify each finding against the code before posting it. Drop anything you can't 
 Post **one review** with inline comments, not many separate comments. That sends one notification and keeps the review together.
 
 - Inline comments can only go on lines that appear in the diff (added or context lines, right side). Parse `pr.diff` and check every comment's `(path, line)` before posting. If a line isn't in the diff, put the comment on a related line in a file that is, and name the original location in the text.
-- Each comment body: `**[<Area>] <claim>**`, then the failure scenario, then `**Fix:**` with a concrete change, plus the test to add. Write it so the agent fixing it needs nothing else.
-- The review body: a short overall verdict, the must-fix list with file:line, what to do next, and what can wait for a follow-up PR. On a re-review, also say how many earlier threads you resolved and list the ones still open.
+- Each comment body: the `**author: pr-review skill**` line, then `**[<Area>] <claim>**`, then the failure scenario, then `**Fix:**` with a concrete change, plus the test to add. Write it so the agent fixing it needs nothing else.
+- The review body: the `**author: pr-review skill**` line, then a short overall verdict, the must-fix list with file:line, what to do next, and what can wait for a follow-up PR. On a re-review, also say how many earlier threads you resolved and list the ones still open.
 - If a re-review finds nothing new, don't post an empty review: the replies and resolutions from step 2 are enough.
 - Build the payload as JSON and post it:
 
