@@ -1,5 +1,5 @@
-// Quick-and-dirty jobs dashboard. Polls /jobs-executor/state and renders jobs, interrupts,
-// connector tokens, the fake inbox and the Drive digest.
+// Quick-and-dirty jobs page. Polls /jobs-executor/state and renders jobs, their runs, events and
+// interrupts. Generic: nothing here knows what a job does.
 
 export const JOBS_UI_HTML = /* html */ `<!doctype html>
 <html lang="en">
@@ -56,12 +56,8 @@ export const JOBS_UI_HTML = /* html */ `<!doctype html>
       <div id="jobs"></div>
     </div>
     <div>
-      <div class="card"><h2>Connectors (OAuth tokens)</h2><div id="connectors"></div>
-        <div class="muted small" style="margin-top:6px">Revoke Gmail while a job runs to trigger a permission interrupt.</div></div>
-      <div class="card"><h2>Interrupt feed (listener)</h2><div id="feed" class="small"></div></div>
-      <div class="card"><h2>Fake inbox</h2><div id="inbox"></div>
-        <div class="row" style="margin-top:8px"><button id="reset">Reset inbox, Drive &amp; tokens</button></div></div>
-      <div class="card"><h2>Drive: Inbox digest</h2><div id="digest" class="small"></div></div>
+      <div class="card"><h2>Interrupt feed</h2><div id="feed" class="small"></div></div>
+      <div class="card small">Tools' data, tokens and test resets: <a href="/connectors-ui">Connectors page</a>.</div>
     </div>
   </div>
 </main>
@@ -83,9 +79,9 @@ async function post(path, body) {
 function interruptBox(job) {
   const i = job.interrupt; if (!i) return '';
   if (i.kind === 'permission') {
-    return '<div class="interrupt"><b>Permission needed</b> · tool <code>' + esc(i.tool) + '</code><br>' + esc(i.reason) +
-      '<div class="row" style="margin-top:6px"><button class="primary" data-act="grant-resume" data-id="' + job.id + '" data-c="' + esc(i.connector) + '">Connect ' + esc(i.connector) + ' &amp; resume</button>' +
-      '<button data-act="resume" data-id="' + job.id + '">Resume without connecting</button></div></div>';
+    return '<div class="interrupt"><b>Permission needed</b>' + (i.tool ? ' · tool <code>' + esc(i.tool) + '</code>' : '') + '<br>' + esc(i.reason) +
+      '<div class="small muted" style="margin-top:4px">Connect ' + esc(i.connector || 'it') + ' on the <a href="/connectors-ui" target="_blank">connectors page</a>, then resume.</div>' +
+      '<div class="row" style="margin-top:6px"><button class="primary" data-act="resume" data-id="' + job.id + '">Resume</button></div></div>';
   }
   if (i.kind === 'clarification') {
     return '<div class="interrupt"><b>Clarification needed</b> · ' + esc(i.scope) + '<br>' + esc(i.reason) +
@@ -94,7 +90,7 @@ function interruptBox(job) {
   }
   if (i.kind === 'overlap') {
     return '<div class="interrupt"><b>Possible duplicate — not started</b><br>' + esc(i.reason) + '<ul style="margin-top:6px">' +
-      i.overlaps.map((o) => '<li><b>' + esc(o.jobId) + '</b> <span class="pill ' + o.state + '">' + o.state + '</span> ' + o.processed + '/' + o.total +
+      i.overlaps.map((o) => '<li><b>' + esc(o.jobId) + '</b> <span class="pill ' + o.state + '">' + o.state + '</span>' +
         '<br><span class="muted small">' + esc(o.prompt) + '</span><br><span class="small">Conflicts on: ' + esc(o.conflicts.join('; ')) + '</span>' +
         (o.pendingQuestion ? '<br><span class="small">Waiting on your answer: ' + esc(o.pendingQuestion) + '</span>' : '') +
         '<br><i class="small">' + esc(o.why) + '</i></li>').join('') + '</ul>' +
@@ -114,22 +110,17 @@ function render(s) {
     '<div class="muted small">' + esc(j.prompt) + '</div></div>' +
     '<div class="row">' + (j.state === 'Running' ? '<button data-act="pause" data-id="' + j.id + '"' + (j.pauseRequested ? ' disabled' : '') + '>Pause</button>' : '') +
     (j.state === 'Starting' || j.state === 'Running' || j.state === 'Paused' ? '<button data-act="cancel" data-id="' + j.id + '">Cancel</button>' : '') + '</div></div>' +
-    '<div class="bar"><div style="width:' + Math.round(j.progress * 100) + '%"></div></div>' +
-    '<div class="small muted">' + j.processed + ' / ' + j.total + ' emails · started ' + time(j.createdAt) + (j.completedAt ? ' · finished ' + time(j.completedAt) : '') + '</div>' +
+    '<div class="small muted" style="margin-top:6px">started ' + time(j.createdAt) + (j.completedAt ? ' · finished ' + time(j.completedAt) : '') +
+      ' · ' + j.runs.length + ' run' + (j.runs.length === 1 ? '' : 's') +
+      (j.currentRunId ? ' · current run <code title="' + esc(j.currentRunId) + '">' + esc(j.currentRunId.slice(0, 8)) + '</code>' : '') + '</div>' +
     interruptBox(j) +
     (j.result ? '<div class="small" style="margin-top:6px"><b>Result:</b> ' + esc(j.result) + '</div>' : '') +
     (j.error ? '<div class="small Failed" style="margin-top:6px"><b>Error:</b> ' + esc(j.error) + '</div>' : '') +
     '<div class="events">' + j.events.slice().reverse().map((e) => '<div title="' + esc(e.message) + '">' + time(e.at) + ' ' + esc(e.type) + ' — ' + esc(e.message) + '</div>').join('') + '</div></div>'
   ).join('') : '<div class="card muted">No jobs yet.</div>';
 
-  $('connectors').innerHTML = Object.entries(s.connectors).map(([name, ok]) =>
-    '<div class="row" style="justify-content:space-between;margin:4px 0"><span><b>' + name + '</b> <span class="pill ' + (ok ? 'Completed' : 'Failed') + '">' + (ok ? 'connected' : 'not connected') + '</span></span>' +
-    '<button data-act="' + (ok ? 'revoke' : 'grant') + '" data-c="' + name + '">' + (ok ? 'Revoke' : 'Connect') + '</button></div>').join('');
-
   $('feed').innerHTML = s.interrupts.length ? '<ul>' + s.interrupts.slice(0, 12).map((i) =>
-    '<li>' + time(i.at) + ' <b>' + esc(i.jobId) + '</b> ' + esc(i.kind) + ': ' + esc(i.reason) + '</li>').join('') + '</ul>' : '<span class="muted">No interrupts yet.</span>';
-  $('inbox').innerHTML = s.inbox.total + ' emails · ' + s.inbox.archived + ' archived · ' + (s.inbox.total - s.inbox.archived) + ' in inbox · each tool call sleeps ' + (s.inbox.toolLatencyMs / 1000) + 's';
-  $('digest').innerHTML = s.digest.length ? '<ul>' + s.digest.map((l) => '<li>' + esc(l) + '</li>').join('') + '</ul>' : '<span class="muted">Empty.</span>';
+    '<li>' + time(i.at) + ' <b>' + esc(i.jobId) + '</b> ' + esc(i.message) + '</li>').join('') + '</ul>' : '<span class="muted">No interrupts yet.</span>';
 }
 
 async function refresh() {
@@ -155,8 +146,6 @@ document.addEventListener('click', async (e) => {
     return post('/jobs-executor/jobs/' + id + '/resolve-overlap', { choice });
   }
   if (act === 'resume') return post('/jobs-executor/jobs/' + id + '/resume');
-  if (act === 'grant' || act === 'revoke') return post('/jobs-executor/connectors/' + c + '/' + act);
-  if (act === 'grant-resume') { await post('/jobs-executor/connectors/' + c + '/grant'); return post('/jobs-executor/jobs/' + id + '/resume'); }
   if (act === 'answer') {
     const answer = $('ans-' + id).value.trim(); if (!answer) return;
     delete drafts[id]; document.activeElement.blur();
@@ -164,7 +153,6 @@ document.addEventListener('click', async (e) => {
   }
 });
 $('create').onclick = () => post('/jobs-executor/jobs', { prompt: $('prompt').value });
-$('reset').onclick = () => post('/jobs-executor/reset');
 refresh(); setInterval(refresh, 1500);
 </script>
 </body>

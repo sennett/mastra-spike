@@ -1,45 +1,56 @@
 // The Job Executor's public interface: the only module other domains may import (enforced by
-// `npm run lint:deps`). Importing it also creates the Job Executor's own Mastra instance.
+// `npm run lint:deps`). Importing it also creates the Job Executor's own Mastra instance and recovers
+// any jobs a previous process left active.
 //
-// Today callers import this directly, in-process. Later the Job Executor becomes its own service
-// and these functions become calls to its HTTP API, so keep the surface small and serialisable.
-import { gmail } from './connectors';
-import { jobExecutor, publicJob, type JobId, type JobScope, type OverlapChoice } from './executor';
-import { jobRoutes } from './http/routes';
-import { jobExecutorMastra } from './mastra';
+// Today callers import this directly, in-process. Later the Job Executor becomes its own service and
+// these functions become calls to its HTTP API, so the surface is small, async, serialisable, and
+// scoped to a tenant on every call (the tenant will then come from the caller's credentials).
+import type { JobId, JobScope, OverlapChoice, TenantId } from './executor';
+import { createJobRoutes } from './http/routes';
+import { jobExecutor, jobExecutorMastra } from './mastra';
 
-// Every job is a run of the Job Executor's own Mastra instance. Attached here, rather than as a
-// side effect of importing mastra.ts, because the server bundler drops side-effect-only imports.
+// Every job is a run of the Job Executor's own Mastra instance. Attached here, rather than as a side
+// effect of importing mastra.ts, because the server bundler drops side-effect-only imports.
 jobExecutor.attach(jobExecutorMastra);
 
-export { DEMO_TENANT } from './tenant';
-export type { Interruption, JobId, JobScope, JobState, OverlapChoice, OverlappingJob, TenantId } from './executor';
+// Reconnect jobs a previous process left Running or Paused to their Mastra runs.
+void jobExecutor
+  .recoverJobs()
+  .then(({ recovered }) => recovered && console.log(`[jobs] recovered ${recovered} active job(s) after restart`))
+  .catch((e) => console.error('[jobs] recovering jobs after restart failed', e));
 
-export type PublicJob = ReturnType<typeof publicJob>;
+export { OVERLAP_CHOICES } from './executor';
+export type {
+  Interruption,
+  JobDetail,
+  JobId,
+  JobScope,
+  JobState,
+  JobSummary,
+  OverlapChoice,
+  OverlapDetected,
+  OverlappingJob,
+  TenantId,
+} from './executor';
 
-// Starts a job (or holds it, if it overlaps an active job: see `interrupt.kind === 'overlap'`).
-export async function createJob(scope: JobScope): Promise<PublicJob> {
-  // Today every job is an inbox-triage job; its size is the number of emails in the inbox.
-  const total = gmail.listInbox(scope.tenantId).length;
-  const id = await jobExecutor.createJob(scope, total);
-  return publicJob(jobExecutor.getJob(id)!);
+// Starts a job (or holds it, if it overlaps an active job: see `interrupt.kind === 'overlap'`). With an
+// idempotency key, a repeat returns the job the first call created.
+export async function createJob(scope: JobScope) {
+  const id = await jobExecutor.createJob(scope);
+  return (await jobExecutor.getJob(scope.tenantId, id))!;
 }
 
-export function getJob(id: JobId): PublicJob | undefined {
-  const job = jobExecutor.getJob(id);
-  return job && publicJob(job);
-}
-
-export function getJobs(tenantId: string): PublicJob[] {
-  return jobExecutor.getJobs(tenantId).map(publicJob);
-}
-
-export const pauseJob = (id: JobId) => jobExecutor.pauseJob(id);
-export const resumeJob = (id: JobId, answer?: string) => jobExecutor.resumeJob(id, answer);
-export const cancelJob = (id: JobId, reason?: string) => jobExecutor.cancelJob(id, reason);
-export const resolveOverlap = (id: JobId, choice: OverlapChoice) => jobExecutor.resolveOverlap(id, choice);
+// One job, with its events and runs. Undefined if it doesn't exist for this tenant.
+export const getJob = (tenantId: TenantId, id: JobId) => jobExecutor.getJob(tenantId, id);
+// A page of the tenant's jobs, newest first, without events or runs.
+export const listJobs = (tenantId: TenantId, options?: Parameters<typeof jobExecutor.listJobs>[1]) => jobExecutor.listJobs(tenantId, options);
+export const pauseJob = (tenantId: TenantId, id: JobId) => jobExecutor.pauseJob(tenantId, id);
+export const resumeJob = (tenantId: TenantId, id: JobId, answer?: string) => jobExecutor.resumeJob(tenantId, id, answer);
+export const cancelJob = (tenantId: TenantId, id: JobId, reason?: string) => jobExecutor.cancelJob(tenantId, id, reason);
+export const resolveOverlap = (tenantId: TenantId, id: JobId, choice: OverlapChoice) => jobExecutor.resolveOverlap(tenantId, id, choice);
+// In-process only: it won't survive the Job Executor becoming its own service.
 export const registerInterruptListener = (listener: Parameters<typeof jobExecutor.registerInterruptListener>[0]) =>
   jobExecutor.registerInterruptListener(listener);
 
-// The jobs page and /jobs-executor/* routes, for whichever server hosts the Job Executor.
-export const jobExecutorRoutes = jobRoutes;
+// The jobs page and /jobs-executor/* routes for one tenant, for whichever server hosts them.
+export const createJobExecutorRoutes = (tenantId: TenantId) => createJobRoutes(jobExecutor, tenantId);

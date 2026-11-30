@@ -1,142 +1,102 @@
-// HTTP surface for the Jobs Executor + a quick-and-dirty jobs dashboard at /jobs-ui.
-// Custom routes can't live under /api (reserved for Mastra), so they sit under /jobs-executor.
-
+// HTTP surface for the Job Executor and its jobs page at /jobs-ui. Generic: nothing here knows
+// what a job does. Custom routes can't live under /api (reserved for Mastra), so they sit under
+// /jobs-executor.
 import { registerApiRoute } from '@mastra/core/server';
-import { CONNECTORS, drive, gmail, simulation, tokenStore, type ConnectorName, type InboxSpec } from '../connectors';
-import { jobExecutor, publicJob, type Interruption, type OverlapChoice } from '../executor';
-import { DEMO_TENANT } from '../tenant';
+import { OVERLAP_CHOICES, type JobExecutor, type OverlapChoice } from '../executor';
+import { ACTIVE_STATES, FINAL_STATES } from '../store';
 import { JOBS_UI_HTML } from './ui';
 
-// Simulates the webhook the surface would receive: keep a feed of interrupts for the UI.
-const interruptFeed: Array<Interruption & { at: string }> = [];
-jobExecutor.registerInterruptListener((i) => {
-  interruptFeed.unshift({ ...i, at: new Date().toISOString() });
-  interruptFeed.splice(50);
-  console.log(`[jobs] interrupt listener: ${i.jobId} ${i.kind} - ${i.reason}`);
-});
+// How many finished jobs the jobs page shows; older ones are paged through /jobs-executor/jobs.
+const RECENT_FINISHED = 10;
 
-const isConnector = (c: string): c is ConnectorName => (CONNECTORS as string[]).includes(c);
+export function createJobRoutes(executor: JobExecutor, tenantId: string) {
+  const run = async (c: any, fn: () => Promise<unknown>) => {
+    try {
+      return c.json({ ok: true, ...((await fn()) as object) });
+    } catch (e: any) {
+      return c.json({ error: e.message }, 400);
+    }
+  };
 
-export const jobRoutes = [
-  registerApiRoute('/jobs-ui', {
-    method: 'GET',
-    handler: async (c) => c.html(JOBS_UI_HTML),
-  }),
+  return [
+    registerApiRoute('/jobs-ui', {
+      method: 'GET',
+      handler: async (c) => c.html(JOBS_UI_HTML),
+    }),
 
-  registerApiRoute('/jobs-executor/state', {
-    method: 'GET',
-    handler: async (c) => {
-      const all = gmail.all(DEMO_TENANT);
-      return c.json({
-        tenantId: DEMO_TENANT,
-        jobs: jobExecutor.getJobs(DEMO_TENANT).map(publicJob),
-        connectors: tokenStore.status(DEMO_TENANT),
-        inbox: {
-          total: all.length,
-          archived: all.filter((e) => e.archived).length,
-          emails: all.map((e) => ({ id: e.id, archived: e.archived })),
-          toolLatencyMs: simulation.latencyMs(DEMO_TENANT),
-        },
-        digest: drive.digest(DEMO_TENANT),
-        interrupts: interruptFeed,
-      });
-    },
-  }),
+    // What the jobs page polls: every active job plus the most recent finished ones, in detail
+    // (events and runs fetched for all of them in two queries), and the interrupt feed.
+    registerApiRoute('/jobs-executor/state', {
+      method: 'GET',
+      handler: async (c) => {
+        const [active, finished] = await Promise.all([
+          executor.listJobs(tenantId, { states: ACTIVE_STATES, limit: 100 }),
+          executor.listJobs(tenantId, { states: FINAL_STATES, limit: RECENT_FINISHED }),
+        ]);
+        const jobs = [...active, ...finished].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+        return c.json({ tenantId, jobs: await executor.getJobDetails(tenantId, jobs), interrupts: await executor.getInterruptFeed(tenantId) });
+      },
+    }),
 
-  registerApiRoute('/jobs-executor/jobs', {
-    method: 'POST',
-    handler: async (c) => {
-      const { prompt } = await c.req.json<{ prompt?: string }>();
-      if (!prompt) return c.json({ error: 'prompt is required' }, 400);
-      const total = gmail.listInbox(DEMO_TENANT).length;
-      const jobId = await jobExecutor.createJob({ prompt, tenantId: DEMO_TENANT }, total);
-      return c.json({ jobId, interrupt: jobExecutor.getJob(jobId)?.interrupt ?? null });
-    },
-  }),
+    // Every job, a page at a time, newest first, without events or runs. Pass the last job of a page
+    // as ?beforeCreatedAt=…&beforeId=… for the next.
+    registerApiRoute('/jobs-executor/jobs', {
+      method: 'GET',
+      handler: async (c) => {
+        const limit = Math.min(Number(c.req.query('limit') ?? 50) || 50, 200);
+        const beforeCreatedAt = c.req.query('beforeCreatedAt');
+        const beforeId = c.req.query('beforeId');
+        const before = beforeCreatedAt && beforeId ? { createdAt: beforeCreatedAt, id: beforeId } : undefined;
+        return c.json({ jobs: await executor.listJobs(tenantId, { limit, before }) });
+      },
+    }),
 
-  registerApiRoute('/jobs-executor/jobs/:id/pause', {
-    method: 'POST',
-    handler: async (c) => {
-      try {
-        jobExecutor.pauseJob(c.req.param('id'));
-        return c.json({ ok: true });
-      } catch (e: any) {
-        return c.json({ error: e.message }, 400);
-      }
-    },
-  }),
+    registerApiRoute('/jobs-executor/jobs/:id', {
+      method: 'GET',
+      handler: async (c) => {
+        const job = await executor.getJob(tenantId, c.req.param('id'));
+        return job ? c.json(job) : c.json({ error: 'No such job' }, 404);
+      },
+    }),
 
-  registerApiRoute('/jobs-executor/jobs/:id/cancel', {
-    method: 'POST',
-    handler: async (c) => {
-      try {
-        jobExecutor.cancelJob(c.req.param('id'), 'Cancelled from the jobs page');
-        return c.json({ ok: true });
-      } catch (e: any) {
-        return c.json({ error: e.message }, 400);
-      }
-    },
-  }),
+    registerApiRoute('/jobs-executor/jobs', {
+      method: 'POST',
+      handler: async (c) => {
+        // prompt: what the job is for (compared to find overlaps); instructions: how to do it (optional).
+        const { prompt, instructions } = await c.req
+          .json<{ prompt?: string; instructions?: string }>()
+          .catch(() => ({}) as { prompt?: string; instructions?: string });
+        if (!prompt) return c.json({ error: 'prompt is required' }, 400);
+        const jobId = await executor.createJob({ prompt, tenantId, instructions });
+        return c.json({ jobId, interrupt: (await executor.getJob(tenantId, jobId))?.interrupt ?? null });
+      },
+    }),
 
-  registerApiRoute('/jobs-executor/jobs/:id/resolve-overlap', {
-    method: 'POST',
-    handler: async (c) => {
-      const { choice } = await c.req.json<{ choice?: OverlapChoice }>().catch(() => ({}) as { choice?: OverlapChoice });
-      if (!choice || !['abort', 'replace', 'run-both'].includes(choice)) {
-        return c.json({ error: "choice must be 'abort', 'replace' or 'run-both'" }, 400);
-      }
-      try {
-        return c.json({ ok: true, ...jobExecutor.resolveOverlap(c.req.param('id'), choice) });
-      } catch (e: any) {
-        return c.json({ error: e.message }, 400);
-      }
-    },
-  }),
+    registerApiRoute('/jobs-executor/jobs/:id/pause', {
+      method: 'POST',
+      handler: async (c) => run(c, () => executor.pauseJob(tenantId, c.req.param('id'))),
+    }),
 
-  registerApiRoute('/jobs-executor/jobs/:id/resume', {
-    method: 'POST',
-    handler: async (c) => {
-      const body = await c.req.json<{ answer?: string }>().catch(() => ({}) as { answer?: string });
-      try {
-        jobExecutor.resumeJob(c.req.param('id'), body.answer);
-        return c.json({ ok: true });
-      } catch (e: any) {
-        return c.json({ error: e.message }, 400);
-      }
-    },
-  }),
+    registerApiRoute('/jobs-executor/jobs/:id/cancel', {
+      method: 'POST',
+      handler: async (c) => run(c, () => executor.cancelJob(tenantId, c.req.param('id'), 'Cancelled from the jobs page')),
+    }),
 
-  // Stand-ins for the OAuth flows of the dummy Gmail / Drive services.
-  registerApiRoute('/jobs-executor/connectors/:name/:action', {
-    method: 'POST',
-    handler: async (c) => {
-      const name = c.req.param('name');
-      const action = c.req.param('action');
-      if (!isConnector(name)) return c.json({ error: `Unknown connector ${name}` }, 400);
-      if (action === 'grant') tokenStore.grant(DEMO_TENANT, name);
-      else if (action === 'revoke') tokenStore.revoke(DEMO_TENANT, name);
-      else return c.json({ error: `Unknown action ${action}` }, 400);
-      return c.json({ ok: true, connectors: tokenStore.status(DEMO_TENANT) });
-    },
-  }),
+    registerApiRoute('/jobs-executor/jobs/:id/resolve-overlap', {
+      method: 'POST',
+      handler: async (c) => {
+        const { choice } = await c.req.json<{ choice?: OverlapChoice }>().catch(() => ({}) as { choice?: OverlapChoice });
+        if (!choice || !OVERLAP_CHOICES.includes(choice)) return c.json({ error: `choice must be one of: ${OVERLAP_CHOICES.join(', ')}` }, 400);
+        return run(c, () => executor.resolveOverlap(tenantId, c.req.param('id'), choice));
+      },
+    }),
 
-  // Resets the fake inbox, Drive digest, tokens and tool sleep (jobs are kept). With no body it
-  // restores the manual defaults (10 emails, 20s per tool call). Integration tests pass
-  // { emails: ['msg-001', ...] | 'all', latencyMs } for the smallest setup that proves their point.
-  registerApiRoute('/jobs-executor/reset', {
-    method: 'POST',
-    handler: async (c) => {
-      const body = await c.req.json<{ emails?: InboxSpec; latencyMs?: number }>().catch(() => ({}) as { emails?: InboxSpec; latencyMs?: number });
-      try {
-        gmail.reset(DEMO_TENANT, body.emails);
-      } catch (e: any) {
-        return c.json({ error: e.message }, 400);
-      }
-      drive.reset(DEMO_TENANT);
-      tokenStore.reset(DEMO_TENANT);
-      simulation.reset(DEMO_TENANT);
-      simulation.configure(DEMO_TENANT, { latencyMs: body.latencyMs });
-      return c.json({ ok: true, emails: gmail.all(DEMO_TENANT).length, toolLatencyMs: simulation.latencyMs(DEMO_TENANT) });
-    },
-  }),
-];
+    registerApiRoute('/jobs-executor/jobs/:id/resume', {
+      method: 'POST',
+      handler: async (c) => {
+        const body = await c.req.json<{ answer?: string }>().catch(() => ({}) as { answer?: string });
+        return run(c, () => executor.resumeJob(tenantId, c.req.param('id'), body.answer));
+      },
+    }),
+  ];
+}

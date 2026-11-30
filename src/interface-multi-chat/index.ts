@@ -1,36 +1,40 @@
 // The chat domain's Mastra instance, and the server entry (`mastra dev --dir src/interface-multi-chat`).
-// It owns the chat agent and the chat datastore. It talks to the Job Executor only through that
-// domain's interface (src/job-executor/index.ts), and hosts the Job Executor's routes and jobs page
-// because, for now, both domains run in this one process.
+// It owns the chat agent and the chat's data (schemas: see AGENTS.md). It uses the other domains only
+// through their public interfaces, and hosts their routes and pages because, for now, everything runs
+// in this process. It also decides the tenant those routes serve.
 import { Mastra } from '@mastra/core/mastra';
 import { MastraCompositeStore } from '@mastra/core/storage';
-import { DuckDBStore } from '@mastra/duckdb';
-import { LibSQLStore } from '@mastra/libsql';
 import { MastraPlatformExporter, MastraStorageExporter, Observability, SensitiveDataFilter } from '@mastra/observability';
-import { jobExecutorRoutes } from '../job-executor';
-import { agent } from './agents/chat-agent';
+import { PostgresStore } from '@mastra/pg';
+import { createConnectorRoutes } from '../connectors';
+import { createJobExecutorRoutes } from '../job-executor';
+import { databaseUrl } from '../shared';
+import { createChatAgent } from './agents/chat-agent';
+import { createChatDb } from './db';
+import { pgToolCallLedger } from './ledger';
+import { createChatJobTools } from './tools/job-tools';
 import { startScheduleTool, stopScheduleTool } from './tools/schedule-tools';
+import { DEMO_TENANT } from './tenant';
+
+const connectionString = databaseUrl();
 
 export const mastra = new Mastra({
-  bundler: {
-    externals: ['@duckdb/node-bindings'],
-  },
-  agents: { agent },
+  agents: { agent: createChatAgent(createChatJobTools(pgToolCallLedger(createChatDb()), DEMO_TENANT)) },
   tools: { startScheduleTool, stopScheduleTool },
   server: {
-    apiRoutes: jobExecutorRoutes,
+    apiRoutes: [...createJobExecutorRoutes(DEMO_TENANT), ...createConnectorRoutes(DEMO_TENANT)],
   },
-  // Relative paths resolve against the server's working directory (src/interface-multi-chat/public
-  // under `npm run dev`).
+  // On boot, re-drive chat turns a previous process left mid-run.
+  recovery: { durableAgents: 'auto' },
   storage: new MastraCompositeStore({
     id: 'chat-storage',
-    default: new LibSQLStore({
-      id: 'chat-libsql',
-      url: process.env.TURSO_DATABASE_URL || 'file:./chat.db',
-      authToken: process.env.TURSO_AUTH_TOKEN || undefined,
-    }),
+    default: new PostgresStore({ id: 'interface-multi-chat-mastra', connectionString, schemaName: 'interface_multi_chat_mastra' }),
     domains: {
-      observability: await new DuckDBStore({ path: './chat.duckdb' }).getStore('observability'),
+      observability: await new PostgresStore({
+        id: 'interface-multi-chat-mastra-trace',
+        connectionString,
+        schemaName: 'interface_multi_chat_mastra_trace',
+      }).getStore('observability'),
     },
   }),
   observability: new Observability({

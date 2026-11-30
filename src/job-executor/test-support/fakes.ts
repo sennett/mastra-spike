@@ -1,14 +1,15 @@
-// Test doubles for the Jobs Executor: a fake Mastra and fake agents whose runs the test ends
-// explicitly. Nothing here knows about email; it models a generic job.
-
+// Test doubles for the Job Executor: an in-memory job store, a fake Mastra, and a fake durable agent
+// whose runs the test ends explicitly. Nothing here knows what a job does.
 import { vi } from 'vitest';
 import type { Mastra } from '@mastra/core/mastra';
-import type { ToolAccess } from '../access';
 import { JobExecutor, type JobExecutorOptions, type JobId } from '../executor';
+import { memoryJobStore, type JobStore, type ToolAccess } from '../store';
 
-// Lets pending promise callbacks (the executor's `drive()` loop) run to completion.
+// Lets pending promise callbacks (the executor's drive loop and its store writes) run to completion.
 export async function flush() {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  for (let i = 0; i < 50; i++) await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 50; i++) await Promise.resolve();
 }
 
 function deferred<T>() {
@@ -21,67 +22,75 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-// One call to agent.generate() or agent.resumeGenerate(). The test decides how it ends.
+// One call to stream(), resume() or recover(). The test decides how it ends.
 export interface FakeRun {
-  kind: 'generate' | 'resume';
-  // generate: the messages; resume: the resume data ({ answer })
-  input: any;
+  kind: 'stream' | 'resume' | 'recover';
+  runId: string;
+  input: any; // stream: the messages; resume: the resume data; recover: undefined
   options: any;
   signal: AbortSignal | undefined;
+  // A tool call finished (counts as work done by the run).
+  toolCall(): Promise<void>;
   // The run ends normally (finishReason 'stop').
-  finish(out?: { text?: string; runId?: string }): Promise<void>;
+  finish(text?: string): Promise<void>;
   // A tool called suspend(payload): the run ends with finishReason 'suspended'.
-  suspend(payload?: Record<string, unknown>, runId?: string): Promise<void>;
-  // The run throws (model error, malformed tool call, abort...).
+  suspend(payload?: Record<string, unknown>): Promise<void>;
+  // The run fails (model error, rate limit...).
   fail(error?: Error): Promise<void>;
 }
 
-export function fakeJobAgent(toolNames: string[] = ['read_store', 'write_store']) {
+export function fakeDurableAgent(toolNames: string[] = ['read_store', 'write_store']) {
   const runs: FakeRun[] = [];
-  let counter = 0;
   const agent = {
     runs,
     lastRun: () => runs[runs.length - 1],
     // Called synchronously when a run starts, so tests can observe state at that moment.
     onStart: undefined as undefined | ((run: FakeRun) => void),
+    // Runs Mastra has checkpointed as 'running' (what recovery can pick up).
+    activeRunIds: [] as string[],
     listTools: vi.fn(async () => Object.fromEntries(toolNames.map((n) => [n, {}]))),
-    generate: vi.fn(),
-    resumeGenerate: vi.fn(),
+    listActiveRuns: vi.fn(async () => ({ runs: agent.activeRunIds.map((runId) => ({ runId })) })),
+    abortRunStream: vi.fn(),
+    stream: vi.fn(),
+    resume: vi.fn(),
+    recover: vi.fn(),
   };
-  const start = (kind: FakeRun['kind']) => (input: any, options: any) => {
-    const d = deferred<any>();
-    const defaultRunId = `run-${++counter}`;
+  const start = (kind: FakeRun['kind'], runId: string, input: any, options: any) => {
+    const finishReason = deferred<string>();
     const run: FakeRun = {
       kind,
+      runId,
       input,
       options,
       signal: options?.abortSignal,
-      finish: async (out = {}) => {
-        d.resolve({ finishReason: 'stop', text: out.text ?? 'done', runId: out.runId ?? defaultRunId });
+      toolCall: async () => {
+        await options?.onChunk?.({ type: 'tool-result' });
         await flush();
       },
-      suspend: async (payload, runId) => {
-        d.resolve({
-          finishReason: 'suspended',
-          runId: runId ?? defaultRunId,
-          suspendPayload: payload ? { suspendPayload: payload } : undefined,
-        });
+      finish: async () => {
+        finishReason.resolve('stop');
+        await flush();
+      },
+      suspend: async (payload) => {
+        await options?.onSuspended?.({ suspendPayload: payload });
+        finishReason.resolve('suspended');
         await flush();
       },
       fail: async (error = new Error('model error')) => {
-        d.reject(error);
+        finishReason.reject(error);
         await flush();
       },
     };
     runs.push(run);
     agent.onStart?.(run);
-    return d.promise;
+    return Promise.resolve({ runId, output: { finishReason: finishReason.promise, text: finishReason.promise.then(() => '') } });
   };
-  agent.generate.mockImplementation(start('generate'));
-  agent.resumeGenerate.mockImplementation(start('resume'));
+  agent.stream.mockImplementation((messages: any, options: any) => start('stream', options.runId, messages, options));
+  agent.resume.mockImplementation((runId: string, data: any, options: any) => start('resume', runId, data, options));
+  agent.recover.mockImplementation((runId: string, options: any) => start('recover', runId, undefined, options));
   return agent;
 }
-export type FakeJobAgent = ReturnType<typeof fakeJobAgent>;
+export type FakeDurableAgent = ReturnType<typeof fakeDurableAgent>;
 
 // The goal-comparison agent. Replies with canned text; by default "nothing overlaps".
 export function fakeOverlapAgent() {
@@ -104,7 +113,6 @@ export function fakeOverlapAgent() {
       agent.generate.mockImplementationOnce(() => d.promise);
       return (text: string) => d.resolve({ text });
     },
-    // The prompt the agent was given on its nth call.
     prompt: (n = 0) => String(agent.generate.mock.calls[n]?.[0]?.[0]?.content ?? ''),
   };
   return agent;
@@ -129,30 +137,36 @@ export const GENERIC_ACCESS: Record<string, ToolAccess> = {
 
 export const TENANT = 'tenant-1';
 
-// A fresh executor wired to fake agents.
-export function setupExecutor(options: Partial<JobExecutorOptions> = {}) {
-  const jobAgent = fakeJobAgent();
+// A fresh executor wired to an in-memory store and fake agents.
+export function setupExecutor(options: Partial<JobExecutorOptions> = {}, store: JobStore = memoryJobStore()) {
+  const jobAgent = fakeDurableAgent();
   const overlapAgent = fakeOverlapAgent();
   const executor = new JobExecutor({
+    store,
     agentId: 'testJobAgent',
     overlapAgentId: 'testOverlapAgent',
     maxRestarts: 3,
     overlapHoldMs: 60_000,
+    recoveryRetryMs: 1_000,
     toolAccess: GENERIC_ACCESS,
     ...options,
   });
   executor.attach(fakeMastra({ testJobAgent: jobAgent, testOverlapAgent: overlapAgent }));
 
   const createJob = async (prompt = 'Tidy up the store', tenantId = TENANT) => {
-    const id = await executor.createJob({ prompt, tenantId }, 10);
-    return executor.getJob(id)!;
+    const id = await executor.createJob({ prompt, tenantId });
+    await flush();
+    return id;
   };
-  return { executor, jobAgent, overlapAgent, createJob };
+  // Shortcuts for the default tenant.
+  const job = async (id: JobId, tenantId = TENANT) => (await store.getJob(tenantId, id))!;
+  const events = (id: JobId) => store.listEvents(TENANT, [id]);
+  const runs = (id: JobId) => store.listRuns(TENANT, [id]);
+  const run = (runId: string) => store.getRun(TENANT, runId);
+  return { executor, store, jobAgent, overlapAgent, createJob, job, events, runs, run };
 }
 
-// SEAM: the executor's only completion signal today is the work queue being drained
-// (`queueDrained`, set by the inbox tools). Generic tests mark it here and nowhere else, so this
-// is the one place to change when that becomes a generic "job progress" concept.
-export function markWorkDone(executor: JobExecutor, id: JobId) {
-  executor.getJob(id)!.queueDrained = true;
+// The agent's complete_job tool: records the summary; the job completes when its run ends.
+export function completeJob(executor: JobExecutor, id: JobId, summary = 'All done.', tenantId = TENANT) {
+  return executor.recordCompletion(tenantId, id, summary);
 }

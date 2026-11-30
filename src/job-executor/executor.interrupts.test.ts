@@ -1,41 +1,39 @@
 // Generic interrupts: a tool suspends the run (permission, clarification, external pause), the job
-// becomes Paused, listeners are told, and resumeJob continues the same run. No email concepts here.
+// becomes Paused, listeners are told, and resumeJob continues the same run (same run id).
 import { describe, expect, it, vi } from 'vitest';
 import type { Interruption } from './executor';
-import { markWorkDone, setupExecutor } from './test-support/fakes';
+import { completeJob, flush, setupExecutor, TENANT } from './test-support/fakes';
 
-const permission = { kind: 'permission', tool: 'write_store', connector: 'drive', reason: 'Store access is missing.' };
+const permission = { kind: 'permission', tool: 'write_store', connector: 'store', reason: 'Store access is missing.' };
 const clarification = { kind: 'clarification', scope: 'item-7', reason: 'Keep or discard item 7?' };
 
 describe('a run that suspends', () => {
-  it('pauses the job with the interrupt and logs it', async () => {
-    const { createJob, jobAgent } = setupExecutor();
-    const job = await createJob();
+  it('pauses the job with the interrupt, marks the run suspended, and logs it', async () => {
+    const { createJob, job, store, jobAgent } = setupExecutor();
+    const id = await createJob();
+    const run = jobAgent.lastRun();
 
-    await jobAgent.lastRun().suspend(permission, 'run-abc');
+    await run.suspend(permission);
 
-    expect(job.state).toBe('Paused');
-    expect(job.interrupt).toEqual({ ...permission, jobId: job.id });
-    expect(job.events.at(-1)).toMatchObject({ type: 'interrupt', message: `permission: ${permission.reason}` });
+    expect(await job(id)).toMatchObject({ state: 'Paused', interrupt: { ...permission, jobId: id }, currentRunId: run.runId });
+    expect((await store.getRun(TENANT, run.runId))!.status).toBe('suspended');
+    expect((await store.listEvents(TENANT, [id])).at(-1)).toMatchObject({ type: 'interrupt', message: `permission: ${permission.reason}` });
   });
 
   it('treats a suspension without a payload as a pause', async () => {
-    const { createJob, jobAgent } = setupExecutor();
-    const job = await createJob();
+    const { createJob, job, jobAgent } = setupExecutor();
+    const id = await createJob();
 
     await jobAgent.lastRun().suspend(undefined);
 
-    expect(job.state).toBe('Paused');
-    expect(job.interrupt).toMatchObject({ kind: 'paused', jobId: job.id });
+    expect(await job(id)).toMatchObject({ state: 'Paused', interrupt: { kind: 'paused', jobId: id } });
   });
 
-  it('does not count as an early stop: no restart', async () => {
+  it('does not start a new run', async () => {
     const { createJob, jobAgent } = setupExecutor();
     await createJob();
-
     await jobAgent.lastRun().suspend(clarification);
-
-    expect(jobAgent.generate).toHaveBeenCalledTimes(1);
+    expect(jobAgent.stream).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -46,36 +44,35 @@ describe('interrupt listeners', () => {
     const b = vi.fn();
     executor.registerInterruptListener(a);
     executor.registerInterruptListener(b);
-    const job = await createJob();
+    const id = await createJob();
 
     await jobAgent.lastRun().suspend(clarification);
 
-    const expected: Interruption = { ...(clarification as any), jobId: job.id };
+    const expected = { ...clarification, jobId: id } as Interruption;
     expect(a).toHaveBeenCalledWith(expected);
     expect(b).toHaveBeenCalledWith(expected);
   });
 
   it('keeps going when a listener throws', async () => {
-    const { executor, createJob, jobAgent } = setupExecutor();
+    const { executor, createJob, job, jobAgent } = setupExecutor();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const good = vi.fn();
     executor.registerInterruptListener(() => {
       throw new Error('listener broke');
     });
     executor.registerInterruptListener(good);
-    const job = await createJob();
+    const id = await createJob();
 
     await jobAgent.lastRun().suspend(permission);
 
     expect(good).toHaveBeenCalled();
-    expect(job.state).toBe('Paused');
+    expect((await job(id)).state).toBe('Paused');
   });
 
   it('stops notifying a listener once it is unregistered', async () => {
     const { executor, createJob, jobAgent } = setupExecutor();
     const listener = vi.fn();
-    const unregister = executor.registerInterruptListener(listener);
-    unregister();
+    executor.registerInterruptListener(listener)();
     await createJob();
 
     await jobAgent.lastRun().suspend(permission);
@@ -86,69 +83,73 @@ describe('interrupt listeners', () => {
 
 describe('external pause', () => {
   it('pauses through the interrupt path and resumes the same run', async () => {
-    const { executor, createJob, jobAgent } = setupExecutor();
-    const job = await createJob();
+    const { executor, createJob, job, store, jobAgent } = setupExecutor();
+    const id = await createJob();
+    const run = jobAgent.lastRun();
 
-    executor.pauseJob(job.id);
+    await executor.pauseJob(TENANT, id);
     // The next tool call sees pauseRequested and suspends with a 'paused' interrupt.
-    await jobAgent.lastRun().suspend({ kind: 'paused', reason: 'Paused by request.' }, 'run-1');
-    expect(job.state).toBe('Paused');
+    await run.suspend({ kind: 'paused', reason: 'Paused by request.' });
+    expect((await job(id)).state).toBe('Paused');
 
-    executor.resumeJob(job.id);
+    await executor.resumeJob(TENANT, id);
+    await flush();
 
-    expect(job.state).toBe('Running');
-    expect(job.pauseRequested).toBe(false);
-    expect(job.interrupt).toBeNull();
-    expect(jobAgent.resumeGenerate).toHaveBeenCalledWith(
-      { answer: '' },
-      expect.objectContaining({ runId: 'run-1', memory: { thread: job.id, resource: job.tenantId } }),
-    );
-    expect(job.events.at(-1)).toMatchObject({ type: 'resumed', message: 'Resumed after paused' });
+    expect(await job(id)).toMatchObject({ state: 'Running', pauseRequested: false, interrupt: null, currentRunId: run.runId });
+    expect((await store.getRun(TENANT, run.runId))!.status).toBe('running');
+    expect(jobAgent.resume).toHaveBeenCalledWith(run.runId, { answer: '' }, expect.objectContaining({ memory: { thread: id, resource: 'tenant-1' } }));
+    expect(jobAgent.lastRun().options.requestContext.get('jobId')).toBe(id);
+    expect((await store.listEvents(TENANT, [id])).at(-1)).toMatchObject({ type: 'resumed', message: 'Resumed after paused' });
   });
 });
 
 describe('internal interrupts', () => {
   it('can suspend again after resuming (e.g. permission still missing)', async () => {
-    const { executor, createJob, jobAgent } = setupExecutor();
-    const job = await createJob();
-    await jobAgent.lastRun().suspend(permission, 'run-1');
+    const { executor, createJob, job, jobAgent } = setupExecutor();
+    const id = await createJob();
+    await jobAgent.lastRun().suspend(permission);
 
-    executor.resumeJob(job.id);
-    await jobAgent.lastRun().suspend(permission, 'run-1');
+    await executor.resumeJob(TENANT, id);
+    await flush();
+    await jobAgent.lastRun().suspend(permission);
 
-    expect(job.state).toBe('Paused');
-    expect(job.interrupt?.kind).toBe('permission');
+    expect(await job(id)).toMatchObject({ state: 'Paused', interrupt: { kind: 'permission' } });
   });
 
-  it('resumes from the latest run id', async () => {
-    const { executor, createJob, jobAgent } = setupExecutor();
-    const job = await createJob();
-    await jobAgent.lastRun().suspend(permission, 'run-1');
-    executor.resumeJob(job.id);
-    await jobAgent.lastRun().suspend(clarification, 'run-2');
+  it('keeps one run across interrupts: every resume continues the same run id', async () => {
+    const { executor, createJob, store, jobAgent } = setupExecutor();
+    const id = await createJob();
+    const runId = jobAgent.lastRun().runId;
+    await jobAgent.lastRun().suspend(permission);
+    await executor.resumeJob(TENANT, id);
+    await flush();
+    await jobAgent.lastRun().suspend(clarification);
 
-    executor.resumeJob(job.id, 'keep');
+    await executor.resumeJob(TENANT, id, 'keep');
+    await flush();
 
-    expect(jobAgent.resumeGenerate).toHaveBeenLastCalledWith({ answer: 'keep' }, expect.objectContaining({ runId: 'run-2' }));
+    expect(jobAgent.resume).toHaveBeenLastCalledWith(runId, { answer: 'keep' }, expect.anything());
+    expect(await store.listRuns(TENANT, [id])).toHaveLength(1);
   });
 });
 
 describe('clarifications', () => {
   it("passes the user's answer to the suspended tool, then the job carries on to completion", async () => {
-    const { executor, createJob, jobAgent } = setupExecutor();
-    const job = await createJob();
-    await jobAgent.lastRun().suspend(clarification, 'run-1');
-    expect(job.interrupt).toMatchObject({ kind: 'clarification', scope: 'item-7' });
+    const { executor, createJob, job, store, jobAgent } = setupExecutor();
+    const id = await createJob();
+    await jobAgent.lastRun().suspend(clarification);
+    expect((await job(id)).interrupt).toMatchObject({ kind: 'clarification', scope: 'item-7' });
 
-    executor.resumeJob(job.id, 'Discard it');
+    await executor.resumeJob(TENANT, id, 'Discard it');
+    await flush();
 
     const resumed = jobAgent.lastRun();
     expect(resumed.kind).toBe('resume');
     expect(resumed.input).toEqual({ answer: 'Discard it' });
-    expect(job.events.at(-1)!.message).toBe('Resumed with answer: Discard it');
+    expect((await store.listEvents(TENANT, [id])).at(-1)!.message).toBe('Resumed with answer: Discard it');
 
-    markWorkDone(executor, job.id);
-    await resumed.finish({ text: 'Finished.' });
-    expect(job.state).toBe('Completed');
+    await completeJob(executor, id, 'Finished.');
+    await resumed.finish();
+    expect((await job(id)).state).toBe('Completed');
   });
 });
