@@ -5,7 +5,7 @@
 // with a durable run, so it is still there when a run is resumed or recovered after a restart.
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import type { JobId, JobRecord, TenantId } from './store';
+import type { JobId, JobRecord, TenantId } from './persistence';
 
 // What the tools need from the executor.
 export interface JobToolsHost {

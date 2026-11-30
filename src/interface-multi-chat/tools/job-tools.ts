@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { INBOX_TRIAGE_INSTRUCTIONS } from '../../connectors';
 import * as jobExecutor from '../../job-executor';
 import { OVERLAP_CHOICES, type OverlapChoice, type OverlapDetected } from '../../job-executor';
-import { once, type ToolCallLedger } from '../ledger';
+import { once, type ToolCallLedger } from '../persistence';
 
 const JOBS_UI_URL = 'http://localhost:4111/jobs-ui';
 

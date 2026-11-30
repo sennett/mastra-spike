@@ -30,7 +30,7 @@ import {
   type TenantId,
   type ToolAccess,
   type Transition,
-} from './store';
+} from './persistence';
 
 export type { JobId, JobState, TenantId };
 

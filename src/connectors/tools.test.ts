@@ -1,7 +1,7 @@
 // The connector tools, run against the in-memory store with a fake agent context. They know nothing
 // about jobs: the tenant comes from the run's request context.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { memoryConnectorsStore, type ConnectorsStore } from './store';
+import { memoryConnectorsStore, type ConnectorsStore } from './persistence';
 import { createConnectorTools } from './tools';
 
 const TENANT = 'tenant-1';

@@ -13,7 +13,7 @@
     "test:integration": "bash integration-tests/run.sh",
     "typecheck": "tsc --noEmit",
     "test:integration:quick": "bash integration-tests/run.sh --quick",
-    "lint:deps": "depcruise src --config .dependency-cruiser.cjs",
+    "lint:deps": "depcruise src --config .dependency-cruiser.cjs && bash scripts/check-migrations-layout.sh",
     "db:up": "docker compose up -d --wait",
     "db:migrate": "bash scripts/db-migrate.sh",
     "db:reset": "docker compose down -v --rmi all && docker compose up -d --wait && bash scripts/db-migrate.sh",

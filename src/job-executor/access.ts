@@ -8,7 +8,7 @@
 //
 // The executor's own tools are declared here. Tools from other domains (e.g. connectors) declare
 // their own access, and the executor is given the combined table.
-import type { ToolAccess } from './store';
+import type { ToolAccess } from './persistence';
 
 export type { ToolAccess };
 

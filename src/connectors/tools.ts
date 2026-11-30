@@ -11,7 +11,7 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { needsUserDecision, type ConnectorName } from './fixtures';
-import type { ConnectorsStore } from './store';
+import type { ConnectorsStore } from './persistence';
 
 // What each tool reads and writes, for callers that need to know whether two runs could conflict.
 export interface ToolAccess {

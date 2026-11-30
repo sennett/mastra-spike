@@ -35,13 +35,19 @@ Use the `dev` and `build` scripts in `package.json`, not `mastra dev` or `mastra
 
 Local Postgres runs in docker compose: `npm run db:up`, then `npm run db:migrate`. Everything uses `DATABASE_URL` (default `postgres://postgres:postgres@localhost:5432/mastra_spike`).
 
-| Domain | App schema: ours, dbmate migrations in `src/<domain>/db/migrations` | Mastra schema: `@mastra/pg` creates and owns it | Traces: `@mastra/pg` |
+| Domain | App schema: ours, dbmate migrations in `src/<domain>/persistence/migrations` | Mastra schema: `@mastra/pg` creates and owns it | Traces: `@mastra/pg` |
 |---|---|---|---|
 | chat | `interface_multi_chat` (tool-call ledger) | `interface_multi_chat_mastra` | `interface_multi_chat_mastra_trace` |
 | Job Executor | `job_executor` (jobs, runs, events) | `job_executor_mastra` | `job_executor_mastra_trace` |
 | connectors | `connectors` (inbox, digest, tokens, settings) | | |
 
-- **Application code:** uses Kysely, through `src/<domain>/db/index.ts`. Never write to another domain's schema.
+- **App-level persistence lives in `src/<domain>/persistence/`:** everything that reads or writes the domain's app schema, i.e. all persistence except Mastra's own storage (`@mastra/pg`).
+  - `index.ts` is its public export: the rest of the domain imports only this.
+  - `istore.ts`: the store interface. `postgres.ts`: the Kysely schema types and the Postgres adapter (the app). `in-memory.ts`: the in-memory adapter for unit tests (data storage, not agent memory). `migrations/`: dbmate migrations.
+  - The chat domain is organised per use case instead: `ledger.ts` holds the tool-call ledger's interface and both adapters, and `postgres.ts` only the schema's connection and table types.
+  - Enforced by `npm run lint:deps`: only files in a `persistence/` folder may import Kysely or `pg`, the rest of the domain goes through `persistence/index.ts`, and every `.sql` file is in a `persistence/migrations/` folder. `src/shared/persistence` holds the shared Kysely helper, which only persistence folders may use.
+  - `npm run db:migrate` runs every `src/*/persistence/migrations` folder, into the schema named after the domain (`-` becomes `_`), so a new domain needs no script change.
+- **Application code:** uses Kysely, only inside `src/<domain>/persistence/`. Never write to another domain's schema.
 - **New tables and columns:** add a new dbmate migration with `npx dbmate new <name>` in the domain's migrations folder. Don't edit a migration that has been merged.
 - **Mastra's schemas:** never migrate these yourself. `PostgresStore` creates and upgrades them on startup.
 - **`npm run db:reset`:** throws the whole local database away (container, volume and image), recreates it and migrates. It never drops schemas by hand.
@@ -56,7 +62,7 @@ The chat agent and the job agent are durable (`createDurableAgent`): every run i
   - The Job Executor recovers its own jobs in `recoverJobs()`. Its own `jobs` table is the source of truth: only the current run of an active job is ever recovered.
 - **Tools must be safe to repeat.** A recovered run can run a tool call again with the same `toolCallId`.
   - Build idempotency keys from the effect, not the call (e.g. `keep:<emailId>` for `process_email`'s digest line), so a repeat by a *new* tool call is a no-op too: after a recovery the model can ask again with a fresh `toolCallId`.
-  - Chat tools go through the tool-call ledger (`once()` in `src/interface-multi-chat/ledger.ts`).
+  - Chat tools go through the tool-call ledger (`once()` in `src/interface-multi-chat/persistence/ledger.ts`).
 - **Runs belong to jobs.** The Job Executor chooses each run's id and records it (`job_runs`, `jobs.current_run_id`) before starting it.
 
 ## Testing
@@ -74,6 +80,6 @@ Where tests go:
 
 - **`src/job-executor/executor.{lifecycle,interrupts,overlap,recovery}.test.ts`:** test the **generic** Job Executor against an in-memory `JobStore` and a fake durable agent whose runs the test ends (`src/job-executor/test-support/fakes.ts`). Keep job-type concepts (emails etc.) out of them.
 - **`src/job-executor/tools.test.ts`:** the executor's own tools and the job gate.
-- **Store contract suites (`*.contract.ts`):** run against the in-memory store (`*.test.ts`) and the Postgres one (`*.db.test.ts`), so the two can't drift apart. Add new store behaviour to the contract, not to one implementation's tests.
+- **Store contract suites (`src/<domain>/persistence/*.contract.ts`):** run against the in-memory store (`in-memory.test.ts`, `ledger.test.ts`) and the Postgres one (`postgres.db.test.ts`, `ledger.db.test.ts`), so the two can't drift apart. Add new store behaviour to the contract, not to one implementation's tests.
 - **`src/connectors/*.test.ts`:** the simulated services and their tools.
 - **`src/interface-multi-chat/tools/job-tools.test.ts`:** the chat's job tools against the Job Executor's interface, mocked with `vi.mock('../../job-executor')`, and the ledger. Tests follow the same dependency rules as the code.

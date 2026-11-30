@@ -4,7 +4,7 @@
 // current run of an active job is ever recovered.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { completeJob, flush, setupExecutor, TENANT } from './test-support/fakes';
-import { memoryJobStore } from './store';
+import { memoryJobStore } from './persistence';
 
 afterEach(() => {
   vi.useRealTimers();

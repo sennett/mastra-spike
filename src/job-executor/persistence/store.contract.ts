@@ -1,8 +1,8 @@
-// Behaviour every JobStore must have. Run against the in-memory store (store.test.ts, offline) and the
-// Postgres store (store.db.test.ts, `npm run test:db`), so the two can't drift apart.
+// Behaviour every JobStore must have. Run against the in-memory store (in-memory.test.ts, offline) and the
+// Postgres store (postgres.db.test.ts, `npm run test:db`), so the two can't drift apart.
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { JOB_STATES, type JobStore, type NewJob } from './store';
+import { JOB_STATES, type JobStore, type NewJob } from './istore';
 
 export function jobStoreContract(name: string, makeStore: () => JobStore) {
   describe(`JobStore contract: ${name}`, () => {
