@@ -20,7 +20,7 @@ export function createJobAgent(tools: Record<string, any>) {
     instructions: `You run a background job for a user. The task is in the first message.
 
 - Work through the task with your tools, one call at a time. Do not write any text between tool calls.
-- If a tool result says the user must decide (for example requiresUserDecision is true), call ask_clarification with a short question and follow the answer.
+- If you can't decide something on your own, or the task's instructions say to ask, call ask_clarification with a short question and follow the answer.
 - When the whole task is done, call complete_job once with the summary for the user (the task may say what it should contain), then stop.
 - Never call complete_job before the work is finished, and never stop without calling it.
 - If you are told to continue, carry on where the work left off: your tools tell you what is still to do.`,

@@ -8,10 +8,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../job-executor', () => ({
-  DEMO_TENANT: 'demo-tenant',
+  OVERLAP_CHOICES: ['abort', 'replace', 'run-both'],
   createJob: vi.fn(),
   getJob: vi.fn(),
-  getJobs: vi.fn(),
+  listJobs: vi.fn(),
   pauseJob: vi.fn(),
   resumeJob: vi.fn(),
   cancelJob: vi.fn(),
@@ -20,14 +20,17 @@ vi.mock('../../job-executor', () => ({
 
 import * as jobExecutor from '../../job-executor';
 import { memoryToolCallLedger, type ToolCallLedger } from '../ledger';
-import { createChatJobTools, INBOX_TRIAGE_INSTRUCTIONS } from './job-tools';
+import { INBOX_TRIAGE_INSTRUCTIONS } from '../../connectors';
+import { createChatJobTools } from './job-tools';
+
+const TENANT = 'tenant-1';
 
 const je = vi.mocked(jobExecutor);
 let ledger: ToolCallLedger;
 let tools: ReturnType<typeof createChatJobTools>;
 
 // Public job views as the interface returns them.
-const runningJob = { id: 'job-new', state: 'Running', interrupt: null, events: [], runs: [] } as any;
+const runningJob = { id: 'job-new', tenantId: TENANT, state: 'Running', interrupt: null, events: [], runs: [] } as any;
 const heldJob = {
   id: 'job-new',
   state: 'Paused',
@@ -50,17 +53,23 @@ beforeEach(() => {
   for (const fn of Object.values(je)) if (typeof fn === 'function' && 'mockReset' in fn) (fn as any).mockReset();
   suspend.mockClear();
   ledger = memoryToolCallLedger();
-  tools = createChatJobTools(ledger);
+  tools = createChatJobTools(ledger, TENANT);
 });
 
 describe('create_job', () => {
-  it('starts a job for the demo tenant, with the inbox how-to as instructions separate from the goal', async () => {
+  it("starts a job for the chat's tenant, with the inbox how-to as instructions and an idempotency key", async () => {
     je.createJob.mockResolvedValue(runningJob);
     je.getJob.mockResolvedValue(runningJob);
 
     const out = await exec(tools.create_job, { prompt: 'Triage my inbox' }, agentCtx());
 
-    expect(je.createJob).toHaveBeenCalledWith({ prompt: 'Triage my inbox', tenantId: 'demo-tenant', instructions: INBOX_TRIAGE_INSTRUCTIONS });
+    expect(je.createJob).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      prompt: 'Triage my inbox',
+      instructions: INBOX_TRIAGE_INSTRUCTIONS,
+      idempotencyKey: 'create_job:call-1',
+    });
+    expect(je.getJob).toHaveBeenCalledWith(TENANT, 'job-new');
     expect(out).toMatchObject({ jobId: 'job-new', state: 'Running' });
     expect(suspend).not.toHaveBeenCalled();
   });
@@ -74,7 +83,19 @@ describe('create_job', () => {
 
     expect(je.createJob).toHaveBeenCalledTimes(1);
     expect(replay).toEqual(first);
-    expect(await ledger.get('create_job:call-1')).toMatchObject({ status: 'succeeded', result: { jobId: 'job-new' } });
+    expect(await ledger.get(TENANT, 'create_job:call-1')).toMatchObject({ status: 'succeeded', result: { jobId: 'job-new' } });
+  });
+
+  it('passes the same idempotency key again when replayed mid-call, so the Job Executor returns the same job', async () => {
+    // The first call died while still running: its ledger entry is 'started', so the ledger runs the
+    // call again. The Job Executor dedupes on the key (tested in executor.races.test.ts).
+    await ledger.begin(TENANT, 'create_job:call-1', 'create_job');
+    je.createJob.mockResolvedValue(runningJob);
+    je.getJob.mockResolvedValue(runningJob);
+
+    await exec(tools.create_job, { prompt: 'Triage my inbox' }, agentCtx());
+
+    expect(je.createJob).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'create_job:call-1' }));
   });
 
   it('creates a new job for a different tool call', async () => {
@@ -141,7 +162,7 @@ describe('create_job', () => {
 
       const out = await exec(tools.create_job, { prompt: 'ignored on resume' }, resumeCtx('job-new', choice));
 
-      expect(je.resolveOverlap).toHaveBeenCalledWith('job-new', choice);
+      expect(je.resolveOverlap).toHaveBeenCalledWith(TENANT, 'job-new', choice);
       expect(je.createJob).not.toHaveBeenCalled();
       expect(suspend).not.toHaveBeenCalled();
       expect(out).toMatchObject({ ok: true, userAlreadyAnswered: true, userChoice: choice, ...result });
@@ -177,13 +198,14 @@ describe('create_job', () => {
 });
 
 describe('list_jobs', () => {
-  it("lists the demo tenant's jobs without their event logs or runs", async () => {
-    je.getJobs.mockResolvedValue([{ ...runningJob, events: [{ type: 'created' }], runs: [{ runId: 'r' }] }]);
+  it("lists the latest page of the tenant's jobs, as summaries", async () => {
+    const summary = { id: 'job-new', state: 'Running', interrupt: null };
+    je.listJobs.mockResolvedValue([summary] as any);
 
     const out = await exec(tools.list_jobs, {});
 
-    expect(je.getJobs).toHaveBeenCalledWith('demo-tenant');
-    expect(out.jobs).toEqual([{ id: 'job-new', state: 'Running', interrupt: null }]);
+    expect(je.listJobs).toHaveBeenCalledWith(TENANT, { limit: 20 });
+    expect(out.jobs).toEqual([summary]);
   });
 });
 
@@ -191,7 +213,7 @@ describe('pause_job', () => {
   it('pauses a running job', async () => {
     je.getJob.mockResolvedValue(runningJob);
     expect(await exec(tools.pause_job, { jobId: 'job-new' })).toMatchObject({ ok: true });
-    expect(je.pauseJob).toHaveBeenCalledWith('job-new');
+    expect(je.pauseJob).toHaveBeenCalledWith(TENANT, 'job-new');
   });
 
   it('refuses a job that is not running, or does not exist', async () => {
@@ -205,7 +227,7 @@ describe('pause_job', () => {
 describe('cancel_job, resume_job, resolve_job_overlap', () => {
   it("cancel_job passes the user's reason", async () => {
     expect(await exec(tools.cancel_job, { jobId: 'job-new', reason: 'changed my mind' })).toMatchObject({ ok: true, state: 'Cancelled' });
-    expect(je.cancelJob).toHaveBeenCalledWith('job-new', 'Cancelled by user: changed my mind');
+    expect(je.cancelJob).toHaveBeenCalledWith(TENANT, 'job-new', 'Cancelled by user: changed my mind');
   });
 
   it('cancel_job replayed after crash recovery returns the first result instead of an "already cancelled" error', async () => {
@@ -218,7 +240,7 @@ describe('cancel_job, resume_job, resolve_job_overlap', () => {
   it('resume_job passes the answer through', async () => {
     je.getJob.mockResolvedValue(runningJob);
     await exec(tools.resume_job, { jobId: 'job-new', answer: 'Keep it' });
-    expect(je.resumeJob).toHaveBeenCalledWith('job-new', 'Keep it');
+    expect(je.resumeJob).toHaveBeenCalledWith(TENANT, 'job-new', 'Keep it');
   });
 
   it("turns the executor's errors into tool errors instead of throwing", async () => {

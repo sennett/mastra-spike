@@ -6,10 +6,9 @@ import type { createChatJobTools } from '../tools/job-tools';
 
 // The chat surface: scopes jobs with the user and hands them to the Jobs Executor.
 //
-// Kept deliberately small because Groq's free tier allows 8,000 tokens per minute per model,
-// and every model call resends the instructions and all tool definitions. The template's
-// workspace (file/shell tools), task tools and schedule tools were removed: with them, every
-// call cost ~4,000 input tokens before the conversation started.
+// Keep it small (instructions and tools): Groq's free tier allows 8,000 tokens per minute per model,
+// and every model call resends the instructions and every tool definition.
+//
 // Durable: each chat turn is checkpointed in Postgres, so a turn interrupted by a restart is
 // recovered on boot (recovery: 'auto' on the chat Mastra instance), and a suspended turn (e.g.
 // create_job asking about an overlapping job) can be resumed by another process.

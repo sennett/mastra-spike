@@ -1,5 +1,6 @@
 -- migrate:up
--- The fake external services (Gmail, Google Drive) and their per-tenant OAuth tokens.
+-- The simulated external services (Gmail, Google Drive) and their OAuth tokens. What each column
+-- means is documented in src/connectors/store.ts; the schema layout is in AGENTS.md.
 create schema if not exists connectors;
 
 create table connectors.emails (
@@ -13,8 +14,6 @@ create table connectors.emails (
   primary key (tenant_id, id)
 );
 
--- The "Inbox digest" Drive document: one row per line. A kept email is one with a line here.
--- idempotency_key makes a repeated tool call (e.g. after crash recovery) add the line only once.
 create table connectors.digest_lines (
   id bigserial primary key,
   tenant_id text not null,
@@ -33,7 +32,6 @@ create table connectors.tokens (
   primary key (tenant_id, connector)
 );
 
--- Simulation settings: how long each connector call sleeps.
 create table connectors.settings (
   tenant_id text primary key,
   tool_latency_ms integer not null check (tool_latency_ms >= 0)

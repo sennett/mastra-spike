@@ -45,12 +45,12 @@ describe('detection', () => {
 
     expect((await job(id)).state).toBe('Running');
     expect(overlapAgent.generate).not.toHaveBeenCalled();
-    expect((await store.listEvents(id)).at(-1)!.message).toMatch(/No active job/);
+    expect((await store.listEvents(TENANT, [id])).at(-1)!.message).toMatch(/No active job/);
   });
 
   it('ignores finished jobs', async () => {
     const { executor, createJob, job, overlapAgent } = setupExecutor();
-    await executor.cancelJob(await createJob());
+    await executor.cancelJob(TENANT, await createJob());
 
     const id = await createJob();
 
@@ -130,7 +130,7 @@ describe('detection', () => {
     const id = await createJob('Count the items in the store');
 
     expect((await job(id)).state).toBe('Running');
-    expect((await store.listEvents(id)).some((e) => /different goals/.test(e.message))).toBe(true);
+    expect((await store.listEvents(TENANT, [id])).some((e) => /different goals/.test(e.message))).toBe(true);
   });
 
   it('only counts the jobs the overlap agent lists', async () => {
@@ -189,7 +189,7 @@ describe('detection', () => {
     const releaseFirst = overlapAgent.hold();
     const first = executor.createJob({ prompt: 'Second', tenantId: TENANT });
     await vi.waitFor(() => expect(overlapAgent.generate).toHaveBeenCalledTimes(1));
-    const secondId = (await store.listJobs()).find((j) => j.prompt === 'Second')!.id;
+    const secondId = (await store.listJobs(TENANT)).find((j) => j.prompt === 'Second')!.id;
 
     const releaseSecond = overlapAgent.hold();
     const second = executor.createJob({ prompt: 'Third', tenantId: TENANT });
@@ -209,9 +209,9 @@ describe('detection', () => {
     const release = overlapAgent.hold();
     const pending = executor.createJob({ prompt: 'Second', tenantId: TENANT });
     await vi.waitFor(() => expect(overlapAgent.generate).toHaveBeenCalled());
-    const id = (await store.listJobs()).find((j) => j.prompt === 'Second')!.id;
+    const id = (await store.listJobs(TENANT)).find((j) => j.prompt === 'Second')!.id;
 
-    await executor.cancelJob(id);
+    await executor.cancelJob(TENANT, id);
     release('{"overlaps":[]}');
     await pending;
 
@@ -234,22 +234,22 @@ describe('resolution', () => {
 
   it('refuses resumeJob on a held job and points to resolveOverlap', async () => {
     const { executor, held } = await heldJob();
-    await expect(executor.resumeJob(held)).rejects.toThrow(/resolveOverlap/);
+    await expect(executor.resumeJob(TENANT, held)).rejects.toThrow(/resolveOverlap/);
   });
 
   it('refuses resolveOverlap on a job that is not held', async () => {
     const { executor, active } = await heldJob();
-    await expect(executor.resolveOverlap(active[0], 'run-both')).rejects.toThrow(/not waiting on an overlap/);
+    await expect(executor.resolveOverlap(TENANT, active[0], 'run-both')).rejects.toThrow(/not waiting on an overlap/);
   });
 
   it('abort: cancels the new job and leaves the active one alone', async () => {
     const { executor, job, store, jobAgent, active, held } = await heldJob();
     const activeRun = jobAgent.lastRun();
 
-    expect(await executor.resolveOverlap(held, 'abort')).toEqual({ cancelled: [held], started: null });
+    expect(await executor.resolveOverlap(TENANT, held, 'abort')).toEqual({ cancelled: [held], started: null });
 
     expect((await job(held)).state).toBe('Cancelled');
-    expect((await store.listEvents(held)).at(-1)!.message).toMatch(/^Not started/);
+    expect((await store.listEvents(TENANT, [held])).at(-1)!.message).toMatch(/^Not started/);
     expect((await job(active[0])).state).toBe('Running');
     expect(activeRun.signal?.aborted).toBe(false);
   });
@@ -260,13 +260,13 @@ describe('resolution', () => {
     let statesWhenNewRunStarted: string[] = [];
     jobAgent.onStart = () => void Promise.all(active.map(async (id) => (await job(id)).state)).then((s) => (statesWhenNewRunStarted = s));
 
-    const result = await executor.resolveOverlap(held, 'replace');
+    const result = await executor.resolveOverlap(TENANT, held, 'replace');
     expect([...result.cancelled].sort()).toEqual([...active].sort()); // order doesn't matter
     expect(result.started).toBe(held);
     await flush();
 
     expect(statesWhenNewRunStarted).toEqual(['Cancelled', 'Cancelled']);
-    for (const id of active) expect((await store.listEvents(id)).at(-1)!.message).toBe(`Replaced by ${held}`);
+    for (const id of active) expect((await store.listEvents(TENANT, [id])).at(-1)!.message).toBe(`Replaced by ${held}`);
     for (const run of activeRuns) expect(run.signal?.aborted).toBe(true);
     expect((await job(held)).state).toBe('Running');
   });
@@ -277,7 +277,7 @@ describe('resolution', () => {
     await jobAgent.runs[0].finish();
     expect((await job(active[0])).state).toBe('Completed');
 
-    const result = await executor.resolveOverlap(held, 'replace');
+    const result = await executor.resolveOverlap(TENANT, held, 'replace');
 
     expect(result.cancelled).toEqual([]);
     expect((await job(active[0])).state).toBe('Completed');
@@ -287,7 +287,7 @@ describe('resolution', () => {
   it('run-both: starts the new job alongside the active ones', async () => {
     const { executor, job, jobAgent, active, held } = await heldJob();
 
-    expect(await executor.resolveOverlap(held, 'run-both')).toEqual({ cancelled: [], started: held });
+    expect(await executor.resolveOverlap(TENANT, held, 'run-both')).toEqual({ cancelled: [], started: held });
 
     expect(await job(held)).toMatchObject({ state: 'Running', interrupt: null });
     expect((await job(active[0])).state).toBe('Running');
@@ -302,13 +302,13 @@ describe('resolution', () => {
     await flush();
 
     expect((await job(held)).state).toBe('Cancelled');
-    expect((await store.listEvents(held)).at(-1)!.message).toMatch(/no answer to the overlap question/);
+    expect((await store.listEvents(TENANT, [held])).at(-1)!.message).toMatch(/no answer to the overlap question/);
   });
 
   it('leaves a resolved job alone when the hold time runs out', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { executor, job, held } = await heldJob();
-    await executor.resolveOverlap(held, 'run-both');
+    await executor.resolveOverlap(TENANT, held, 'run-both');
 
     await vi.advanceTimersByTimeAsync(60_000);
     await flush();

@@ -1,6 +1,6 @@
 // Kysely access to the connectors schema (created by this domain's dbmate migrations).
-import { Kysely, PostgresDialect, type Generated } from 'kysely';
-import pg from 'pg';
+import type { Generated } from 'kysely';
+import { createSchemaDb } from '../../shared';
 
 export const CONNECTORS_SCHEMA = 'connectors';
 
@@ -26,13 +26,7 @@ export interface ConnectorsDatabase {
   settings: { tenant_id: string; tool_latency_ms: number };
 }
 
-export function databaseUrl() {
-  return process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/mastra_spike';
-}
-
-export function createConnectorsDb(url = databaseUrl()) {
-  return new Kysely<ConnectorsDatabase>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 5 }) }),
-  }).withSchema(CONNECTORS_SCHEMA);
+export function createConnectorsDb(url?: string) {
+  return createSchemaDb<ConnectorsDatabase>(CONNECTORS_SCHEMA, url);
 }
 export type ConnectorsDb = ReturnType<typeof createConnectorsDb>;

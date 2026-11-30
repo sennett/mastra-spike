@@ -158,11 +158,15 @@ export function setupExecutor(options: Partial<JobExecutorOptions> = {}, store: 
     await flush();
     return id;
   };
-  const job = async (id: JobId) => (await store.getJob(id))!;
-  return { executor, store, jobAgent, overlapAgent, createJob, job };
+  // Shortcuts for the default tenant.
+  const job = async (id: JobId, tenantId = TENANT) => (await store.getJob(tenantId, id))!;
+  const events = (id: JobId) => store.listEvents(TENANT, [id]);
+  const runs = (id: JobId) => store.listRuns(TENANT, [id]);
+  const run = (runId: string) => store.getRun(TENANT, runId);
+  return { executor, store, jobAgent, overlapAgent, createJob, job, events, runs, run };
 }
 
 // The agent's complete_job tool: records the summary; the job completes when its run ends.
-export function completeJob(executor: JobExecutor, id: JobId, summary = 'All done.') {
-  return executor.recordCompletion(id, summary);
+export function completeJob(executor: JobExecutor, id: JobId, summary = 'All done.', tenantId = TENANT) {
+  return executor.recordCompletion(tenantId, id, summary);
 }

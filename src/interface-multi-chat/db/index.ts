@@ -1,6 +1,6 @@
 // Kysely access to the interface_multi_chat schema (created by this domain's dbmate migrations).
-import { Kysely, PostgresDialect, type ColumnType } from 'kysely';
-import pg from 'pg';
+import type { ColumnType } from 'kysely';
+import { createSchemaDb } from '../../shared';
 
 export const INTERFACE_MULTI_CHAT_SCHEMA = 'interface_multi_chat';
 
@@ -8,6 +8,7 @@ type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 
 export interface ChatDatabase {
   tool_calls: {
+    tenant_id: string;
     idempotency_key: string;
     tool: string;
     status: string;
@@ -17,13 +18,7 @@ export interface ChatDatabase {
   };
 }
 
-export function databaseUrl() {
-  return process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/mastra_spike';
-}
-
-export function createChatDb(url = databaseUrl()) {
-  return new Kysely<ChatDatabase>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 5 }) }),
-  }).withSchema(INTERFACE_MULTI_CHAT_SCHEMA);
+export function createChatDb(url?: string) {
+  return createSchemaDb<ChatDatabase>(INTERFACE_MULTI_CHAT_SCHEMA, url);
 }
 export type ChatDb = ReturnType<typeof createChatDb>;

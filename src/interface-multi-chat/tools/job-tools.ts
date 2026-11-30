@@ -2,37 +2,27 @@
 //
 // The chat agent is durable, so after a crash its run is recovered and a tool call can run again
 // with the same toolCallId. Every side effect here goes through once() (the tool-call ledger), so a
-// repeat returns the first call's result instead of, say, creating a second job.
+// repeat returns the first call's result. create_job also passes an idempotency key to the Job
+// Executor, which covers the gap once() can't: a crash while the call is still running.
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-// The Job Executor is another domain: use only its public interface.
+// Other domains: their public interfaces only.
+import { INBOX_TRIAGE_INSTRUCTIONS } from '../../connectors';
 import * as jobExecutor from '../../job-executor';
-import { DEMO_TENANT, type OverlapChoice } from '../../job-executor';
+import { OVERLAP_CHOICES, type OverlapChoice, type OverlapDetected } from '../../job-executor';
 import { once, type ToolCallLedger } from '../ledger';
 
 const JOBS_UI_URL = 'http://localhost:4111/jobs-ui';
 
-// How to do an inbox-triage job with the connectors' tools. Passed to the job as instructions,
-// separate from its goal, so that every inbox job doesn't look alike to the overlap check.
-export const INBOX_TRIAGE_INSTRUCTIONS = `How to do it:
-1. Call next_email to get one email at a time.
-2. If requiresUserDecision is true, call ask_clarification about that email (subject: its id and subject) and follow the answer.
-3. Otherwise decide using the task above.
-4. Call process_email with the email id, the action (archive or keep) and a one-sentence summary.
-5. Repeat until next_email says done, then call complete_job with the summary: first line "Triaged N emails: A archived, K kept.", then "Kept:" with one bullet per line of keptDigest, then "Archived:" with one line describing what kinds of email were archived. Under 150 words.`;
+const OVERLAP_CHOICE_DESCRIPTIONS: Record<OverlapChoice, string> = {
+  abort: "Don't start the new job; the active job carries on.",
+  replace: 'Cancel the overlapping job(s), then start the new one. Work they already did stays done; any question they were waiting on is dropped.',
+  'run-both': 'Start the new job alongside them. Both will change the same data.',
+};
+const overlapChoice = z.enum(OVERLAP_CHOICES);
 
-const OVERLAP_CHOICES = [
-  { label: 'abort', description: "Don't start the new job; the active job carries on." },
-  {
-    label: 'replace',
-    description: 'Cancel the overlapping job(s), then start the new one. Work they already did stays done; any question they were waiting on is dropped.',
-  },
-  { label: 'run-both', description: 'Start the new job alongside them. Both will change the same data.' },
-] as const;
-const overlapChoice = z.enum(['abort', 'replace', 'run-both']);
-
-// Shaped like the built-in ask_user tool's payload (question, options, selectionMode), plus the
-// held job's id so the resumed call knows which job to resolve.
+// Shaped like the built-in ask_user tool's payload (question, options, selectionMode), plus the held
+// job's id so the resumed call knows which job to resolve.
 const overlapQuestionSchema = z.object({
   jobId: z.string(),
   question: z.string(),
@@ -44,11 +34,13 @@ const overlapQuestionSchema = z.object({
 const keyFor = (ctx: any, tool: string) => (ctx?.agent?.toolCallId ? `${tool}:${ctx.agent.toolCallId}` : undefined);
 const errorResult = (e: any) => ({ ok: false, error: `${e?.message ?? e}. Use list_jobs to check job ids and states.` });
 
-export function createChatJobTools(ledger: ToolCallLedger) {
+export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
+  const run = <T>(ctx: any, tool: string, fn: () => Promise<T>) => once(ledger, tenantId, keyFor(ctx, tool), tool, fn);
+
   // Chat agent -> Job Executor. Starts a job; it runs in the background. If the new job overlaps an
-  // active one, the Job Executor holds it and this tool asks the user itself, by suspending with
-  // the three choices, so the question doesn't depend on the model remembering to ask. Resuming
-  // the run with { choice } applies the answer.
+  // active one, the Job Executor holds it and this tool asks the user itself, by suspending with the
+  // three choices, so the question doesn't depend on the model remembering to ask. Resuming the run
+  // with { choice } applies the answer.
   const createJobTool = createTool({
     id: 'create_job',
     description:
@@ -66,12 +58,11 @@ export function createChatJobTools(ledger: ToolCallLedger) {
         const jobId = agent.suspendPayload?.jobId;
         const choice = agent.resumeData.choice as OverlapChoice;
         if (!jobId) return { ok: false, error: 'The overlap question did not record which job was held. Use list_jobs.' };
-        return once(ledger, keyFor(context, `create_job:resume:${choice}`), 'create_job', async () => {
+        return run(context, `create_job:resume:${choice}`, async () => {
           try {
-            const held = await jobExecutor.getJob(jobId);
-            const others =
-              held?.interrupt?.kind === 'overlap' ? held.interrupt.overlaps.map((o: { jobId: string }) => o.jobId).join(', ') : 'The active job';
-            const { cancelled, started } = await jobExecutor.resolveOverlap(jobId, choice);
+            const held = await jobExecutor.getJob(tenantId, jobId);
+            const others = held?.interrupt?.kind === 'overlap' ? held.interrupt.overlaps.map((o) => o.jobId).join(', ') : 'The active job';
+            const { cancelled, started } = await jobExecutor.resolveOverlap(tenantId, jobId, choice);
             // The model never saw the question or the answer (they went straight to the user), so say
             // plainly that the user has decided; otherwise it may ask the same question again.
             const outcome =
@@ -97,17 +88,25 @@ export function createChatJobTools(ledger: ToolCallLedger) {
         });
       }
 
-      // Create the job once per tool call; a replay after recovery picks up the same job.
-      const { jobId } = await once(ledger, keyFor(context, 'create_job'), 'create_job', async () => {
-        const job = await jobExecutor.createJob({ prompt, tenantId: DEMO_TENANT, instructions: INBOX_TRIAGE_INSTRUCTIONS });
+      // The ledger returns the first result of a replayed call. The idempotency key covers a replay
+      // while the first call was still in progress (the ledger entry is still 'started'): the Job
+      // Executor returns the job that call created instead of creating another.
+      const { jobId } = await run(context, 'create_job', async () => {
+        const job = await jobExecutor.createJob({
+          tenantId,
+          prompt,
+          instructions: INBOX_TRIAGE_INSTRUCTIONS,
+          idempotencyKey: keyFor(context, 'create_job'),
+        });
         return { jobId: job.id };
       });
-      const job = (await jobExecutor.getJob(jobId))!;
+      const job = (await jobExecutor.getJob(tenantId, jobId))!;
       if (job.interrupt?.kind !== 'overlap' || job.state !== 'Paused') {
         return { jobId, state: job.state, viewJobsAt: JOBS_UI_URL };
       }
 
-      const overlappingJobs = job.interrupt.overlaps.map(({ jobId, prompt, state, conflicts, pendingQuestion, why }: any) => ({
+      const overlap: OverlapDetected = job.interrupt;
+      const overlappingJobs = overlap.overlaps.map(({ jobId, prompt, state, conflicts, pendingQuestion, why }) => ({
         jobId,
         prompt,
         state,
@@ -115,26 +114,24 @@ export function createChatJobTools(ledger: ToolCallLedger) {
         pendingQuestion,
         why,
       }));
-      const list = overlappingJobs.map((o: any) => `${o.jobId} ("${o.prompt}", ${o.state})`).join(', ');
+      const list = overlappingJobs.map((o) => `${o.jobId} ("${o.prompt}", ${o.state})`).join(', ');
       const question = `A similar job is already active: ${list}. Your new job ${jobId} has not started. What should I do?`;
+      const options = OVERLAP_CHOICES.map((label) => ({ label, description: OVERLAP_CHOICE_DESCRIPTIONS[label] }));
 
       if (agent?.suspend) {
-        return await agent.suspend({ jobId, question, options: [...OVERLAP_CHOICES], selectionMode: 'single_select', overlappingJobs });
+        return await agent.suspend({ jobId, question, options, selectionMode: 'single_select', overlappingJobs });
       }
       // Called outside an agent run (nothing to suspend): hand the question back as data.
-      return { jobId, state: job.state, needsUserConfirmation: true, question, options: OVERLAP_CHOICES, overlappingJobs, viewJobsAt: JOBS_UI_URL };
+      return { jobId, state: job.state, needsUserConfirmation: true, question, options, overlappingJobs, viewJobsAt: JOBS_UI_URL };
     },
   });
 
-  // Lets the chat agent answer "how are my jobs doing?".
+  // Lets the chat agent answer "how are my jobs doing?": the latest jobs, without their events or runs.
   const listJobsTool = createTool({
     id: 'list_jobs',
-    description: 'List background jobs with their state, result, and any interrupt waiting on the user.',
+    description: 'List the latest background jobs with their state, result, and any interrupt waiting on the user.',
     inputSchema: z.object({}),
-    execute: async () => ({
-      jobs: (await jobExecutor.getJobs(DEMO_TENANT)).map(({ events: _e, runs: _r, ...rest }) => rest),
-      viewJobsAt: JOBS_UI_URL,
-    }),
+    execute: async () => ({ jobs: await jobExecutor.listJobs(tenantId, { limit: 20 }), viewJobsAt: JOBS_UI_URL }),
   });
 
   // Pause a running job. Uses the interrupt path: the job pauses at its next tool call.
@@ -144,11 +141,11 @@ export function createChatJobTools(ledger: ToolCallLedger) {
       'Pause a running background job. It pauses at its next step and keeps its progress; it can be resumed later from the jobs page.',
     inputSchema: z.object({ jobId: z.string().describe('The job id, e.g. job-1a2b3c4d.') }),
     execute: async ({ jobId }, ctx) =>
-      once(ledger, keyFor(ctx, 'pause_job'), 'pause_job', async () => {
-        const job = await jobExecutor.getJob(jobId);
+      run(ctx, 'pause_job', async () => {
+        const job = await jobExecutor.getJob(tenantId, jobId);
         if (!job) return { ok: false, error: `No job with id ${jobId}. Use list_jobs to find it.` };
         if (job.state !== 'Running') return { ok: false, error: `Job ${jobId} is ${job.state}, so it can't be paused.` };
-        await jobExecutor.pauseJob(jobId);
+        await jobExecutor.pauseJob(tenantId, jobId);
         return { ok: true, jobId, note: 'The job will pause at its next step.', viewJobsAt: JOBS_UI_URL };
       }),
   });
@@ -163,9 +160,9 @@ export function createChatJobTools(ledger: ToolCallLedger) {
       choice: overlapChoice,
     }),
     execute: async ({ jobId, choice }, ctx) =>
-      once(ledger, keyFor(ctx, 'resolve_job_overlap'), 'resolve_job_overlap', async () => {
+      run(ctx, 'resolve_job_overlap', async () => {
         try {
-          const { cancelled, started } = await jobExecutor.resolveOverlap(jobId, choice);
+          const { cancelled, started } = await jobExecutor.resolveOverlap(tenantId, jobId, choice);
           return { ok: true, choice, cancelled, started, viewJobsAt: JOBS_UI_URL };
         } catch (e) {
           return errorResult(e);
@@ -182,10 +179,10 @@ export function createChatJobTools(ledger: ToolCallLedger) {
       answer: z.string().optional().describe("The user's answer, only when the job asked a clarification question."),
     }),
     execute: async ({ jobId, answer }, ctx) =>
-      once(ledger, keyFor(ctx, 'resume_job'), 'resume_job', async () => {
+      run(ctx, 'resume_job', async () => {
         try {
-          await jobExecutor.resumeJob(jobId, answer);
-          return { ok: true, jobId, state: (await jobExecutor.getJob(jobId))!.state, viewJobsAt: JOBS_UI_URL };
+          await jobExecutor.resumeJob(tenantId, jobId, answer);
+          return { ok: true, jobId, state: (await jobExecutor.getJob(tenantId, jobId))!.state, viewJobsAt: JOBS_UI_URL };
         } catch (e) {
           return errorResult(e);
         }
@@ -202,9 +199,9 @@ export function createChatJobTools(ledger: ToolCallLedger) {
       reason: z.string().optional().describe('Why the user cancelled it, in a few words.'),
     }),
     execute: async ({ jobId, reason }, ctx) =>
-      once(ledger, keyFor(ctx, 'cancel_job'), 'cancel_job', async () => {
+      run(ctx, 'cancel_job', async () => {
         try {
-          await jobExecutor.cancelJob(jobId, reason ? `Cancelled by user: ${reason}` : 'Cancelled by user');
+          await jobExecutor.cancelJob(tenantId, jobId, reason ? `Cancelled by user: ${reason}` : 'Cancelled by user');
           return { ok: true, jobId, state: 'Cancelled' };
         } catch (e) {
           return errorResult(e);

@@ -10,9 +10,10 @@ let store: JobStore;
 let host: JobToolsHost & { recordCompletion: ReturnType<typeof vi.fn> };
 let suspend: ReturnType<typeof vi.fn>;
 const JOB = 'job-1';
+const TENANT = 't';
 
 const ctx = (extra: { resumeData?: unknown; jobId?: string | null } = {}) => ({
-  requestContext: new Map(extra.jobId === null ? [] : [['jobId', extra.jobId ?? JOB]]),
+  requestContext: new Map(extra.jobId === null ? [] : [['jobId', extra.jobId ?? JOB], ['tenantId', TENANT]]),
   agent: { toolCallId: 'call-1', suspend, resumeData: extra.resumeData },
 });
 // The payload of the first suspend() call (Mastra passes extra arguments after it).
@@ -21,8 +22,8 @@ const exec = (tool: any, input: any, extra?: Parameters<typeof ctx>[0]) => tool.
 
 beforeEach(async () => {
   store = memoryJobStore();
-  await store.insertJob({ id: JOB, tenantId: 't', prompt: 'p', state: 'Running', access: { reads: [], writes: [] } });
-  host = { getJob: (id) => store.getJob(id), recordCompletion: vi.fn(async () => {}) };
+  await store.insertJob({ id: JOB, tenantId: TENANT, prompt: 'p', state: 'Running', access: { reads: [], writes: [] } });
+  host = { getJob: (tenantId, id) => store.getJob(tenantId, id), recordCompletion: vi.fn(async () => {}) };
   suspend = vi.fn(async () => {});
 });
 
@@ -55,7 +56,7 @@ describe('complete_job', () => {
   it('records the summary for the job', async () => {
     const { complete_job } = createJobTools(host);
     const out = await exec(complete_job, { summary: 'All done.' });
-    expect(host.recordCompletion).toHaveBeenCalledWith(JOB, 'All done.');
+    expect(host.recordCompletion).toHaveBeenCalledWith(TENANT, JOB, 'All done.');
     expect(out).toMatchObject({ ok: true });
   });
 });
@@ -79,14 +80,14 @@ describe('the job gate (wraps every tool, including other domains’)', () => {
   });
 
   it('stops a cancelled job before the tool does anything', async () => {
-    await store.updateJob(JOB, { state: 'Cancelled' });
+    await store.transition(TENANT, JOB, { from: ['Running'], patch: { state: 'Cancelled' } });
     const { write_store } = gateAll({ write_store: someTool }, host);
     await expect(exec(write_store, { x: 1 })).rejects.toThrow(/cancelled/);
     expect(inner).not.toHaveBeenCalled();
   });
 
   it('suspends with a pause when one was requested, without running the tool', async () => {
-    await store.updateJob(JOB, { pauseRequested: true });
+    await store.transition(TENANT, JOB, { from: ['Running'], patch: { pauseRequested: true } });
     const { write_store } = gateAll({ write_store: someTool }, host);
     await exec(write_store, { x: 1 });
     expect(suspended()).toMatchObject({ kind: 'paused' });
@@ -94,7 +95,7 @@ describe('the job gate (wraps every tool, including other domains’)', () => {
   });
 
   it('runs the tool when the call is resumed after the pause', async () => {
-    await store.updateJob(JOB, { pauseRequested: true });
+    await store.transition(TENANT, JOB, { from: ['Running'], patch: { pauseRequested: true } });
     const { write_store } = gateAll({ write_store: someTool }, host);
     await exec(write_store, { x: 1 }, { resumeData: { answer: '' } });
     expect(inner).toHaveBeenCalled();

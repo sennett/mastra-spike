@@ -47,6 +47,12 @@ export function connectorsStoreContract(name: string, makeStore: () => Connector
         expect((await store.state(tenant)).emails.map((e) => e.id)).toEqual(['msg-001']);
       });
 
+      it('seeds a new tenant once when two first uses race', async () => {
+        const results = await Promise.allSettled([store.hasToken(tenant, 'gmail'), store.nextUnhandled(tenant), store.state(tenant)]);
+        expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
+        expect((await store.state(tenant)).emails.map((e) => e.id)).toEqual(DEFAULT_INBOX_IDS);
+      });
+
       it('keeps tenants separate', async () => {
         const other = `t-${randomUUID()}`;
         await store.reset(tenant, { emails: ['msg-001'] });
@@ -73,6 +79,15 @@ export function connectorsStoreContract(name: string, makeStore: () => Connector
       it('returns null once every email is handled', async () => {
         for (const id of ['msg-001', 'msg-002', 'msg-003']) await store.archive(tenant, id);
         expect(await store.nextUnhandled(tenant)).toBeNull();
+      });
+
+      it('says whether one email has been handled, and summarises the inbox', async () => {
+        await store.archive(tenant, 'msg-001');
+        await store.keep(tenant, 'msg-002', 'kept line', 'k2');
+        expect(await store.getEmail(tenant, 'msg-001')).toMatchObject({ archived: true, kept: false });
+        expect(await store.getEmail(tenant, 'msg-002')).toMatchObject({ archived: false, kept: true, from: 'sam@acme-corp.example' });
+        expect(await store.getEmail(tenant, 'msg-003')).toMatchObject({ archived: false, kept: false });
+        expect(await store.summary(tenant)).toEqual({ archivedCount: 1, keptCount: 1, digest: ['kept line'] });
       });
 
       it('reports archived and kept emails in its state', async () => {

@@ -3,7 +3,7 @@
 // app (state survives restarts), in memory for unit tests.
 //
 // A tenant is seeded with the defaults (10 emails, 20s latency, Gmail connected, Drive not) the
-// first time it is used, and re-seeded by reset().
+// first time it is used (safe when two first uses race), and re-seeded by reset().
 import { sql } from 'kysely';
 import type { ConnectorsDb } from './db';
 import {
@@ -23,11 +23,22 @@ export interface ConnectorsState {
   toolLatencyMs: number;
 }
 
+// An email, and whether it has been handled: archived, or kept (it has a line in the digest).
+export type EmailStatus = Email & { kept: boolean };
+
+export interface InboxSummary {
+  archivedCount: number;
+  // Kept and not archived.
+  keptCount: number;
+  digest: string[];
+}
+
 export interface ConnectorsStore {
   reset(tenantId: string, options?: { emails?: InboxSpec; latencyMs?: number }): Promise<void>;
   // The first email still in the inbox that hasn't been handled (archived, or kept in the digest).
   nextUnhandled(tenantId: string): Promise<{ email: Email; remaining: number } | null>;
-  getEmail(tenantId: string, id: string): Promise<Email | undefined>;
+  getEmail(tenantId: string, id: string): Promise<EmailStatus | undefined>;
+  summary(tenantId: string): Promise<InboxSummary>;
   archive(tenantId: string, id: string): Promise<void>;
   // Adds a digest line for the email. A repeat with the same idempotency key adds nothing.
   keep(tenantId: string, emailId: string, line: string, idempotencyKey: string): Promise<void>;
@@ -63,8 +74,17 @@ export function memoryConnectorsStore(): ConnectorsStore {
       return open.length ? { email: { ...open[0] }, remaining: open.length } : null;
     },
     getEmail: async (tenantId, id) => {
-      const e = get(tenantId).emails.find((x) => x.id === id);
-      return e && { ...e };
+      const t = get(tenantId);
+      const e = t.emails.find((x) => x.id === id);
+      return e && { ...e, kept: kept(t, e.id) };
+    },
+    summary: async (tenantId) => {
+      const t = get(tenantId);
+      return {
+        archivedCount: t.emails.filter((e) => e.archived).length,
+        keptCount: t.emails.filter((e) => !e.archived && kept(t, e.id)).length,
+        digest: t.digest.map((d) => d.line),
+      };
     },
     archive: async (tenantId, id) => {
       const e = get(tenantId).emails.find((x) => x.id === id);
@@ -92,6 +112,18 @@ export function memoryConnectorsStore(): ConnectorsStore {
 // ---------- Postgres (the app) ----------
 
 export function pgConnectorsStore(db: ConnectorsDb): ConnectorsStore {
+  type Tx = Parameters<Parameters<ReturnType<ConnectorsDb['transaction']>['execute']>[0]>[0];
+  // The settings row doubles as "this tenant has been seeded"; the caller inserts it first.
+  const insertSeedRows = async (tx: Tx, tenantId: string, emails: Email[]) => {
+    await tx
+      .insertInto('emails')
+      .values(emails.map((e) => ({ tenant_id: tenantId, id: e.id, from_address: e.from, subject: e.subject, body: e.body, date: e.date, archived: false })))
+      .execute();
+    await tx
+      .insertInto('tokens')
+      .values(CONNECTORS.map((c) => ({ tenant_id: tenantId, connector: c, granted: DEFAULT_GRANTS[c] })))
+      .execute();
+  };
   const seed = async (tenantId: string, options: { emails?: InboxSpec; latencyMs?: number } = {}) => {
     const emails = seedEmails(options.emails); // validates before touching the database
     await db.transaction().execute(async (tx) => {
@@ -99,21 +131,22 @@ export function pgConnectorsStore(db: ConnectorsDb): ConnectorsStore {
       await tx.deleteFrom('emails').where('tenant_id', '=', tenantId).execute();
       await tx.deleteFrom('tokens').where('tenant_id', '=', tenantId).execute();
       await tx.deleteFrom('settings').where('tenant_id', '=', tenantId).execute();
-      await tx
-        .insertInto('emails')
-        .values(emails.map((e) => ({ tenant_id: tenantId, id: e.id, from_address: e.from, subject: e.subject, body: e.body, date: e.date, archived: false })))
-        .execute();
-      await tx
-        .insertInto('tokens')
-        .values(CONNECTORS.map((c) => ({ tenant_id: tenantId, connector: c, granted: DEFAULT_GRANTS[c] })))
-        .execute();
-      // The settings row doubles as "this tenant has been seeded".
       await tx.insertInto('settings').values({ tenant_id: tenantId, tool_latency_ms: Math.max(0, options.latencyMs ?? DEFAULT_LATENCY_MS) }).execute();
+      await insertSeedRows(tx, tenantId, emails);
     });
   };
+  // Seeds a tenant on first use. Race-safe: only the transaction whose settings insert wins seeds;
+  // a concurrent one waits on that row, then finds it there and does nothing.
   const ensureSeeded = async (tenantId: string) => {
-    const row = await db.selectFrom('settings').select('tenant_id').where('tenant_id', '=', tenantId).executeTakeFirst();
-    if (!row) await seed(tenantId);
+    await db.transaction().execute(async (tx) => {
+      const won = await tx
+        .insertInto('settings')
+        .values({ tenant_id: tenantId, tool_latency_ms: DEFAULT_LATENCY_MS })
+        .onConflict((oc) => oc.column('tenant_id').doNothing())
+        .returning('tenant_id')
+        .executeTakeFirst();
+      if (won) await insertSeedRows(tx, tenantId, seedEmails());
+    });
   };
   const toEmail = (r: { id: string; from_address: string; subject: string; body: string; date: string; archived: boolean }): Email => ({
     id: r.id,
@@ -136,15 +169,45 @@ export function pgConnectorsStore(db: ConnectorsDb): ConnectorsStore {
     reset: seed,
     nextUnhandled: async (tenantId) => {
       await ensureSeeded(tenantId);
-      const first = await unhandled(tenantId).selectAll('e').orderBy('e.id').limit(1).executeTakeFirst();
-      if (!first) return null;
-      const { count } = await unhandled(tenantId).select((eb) => eb.fn.countAll<string>().as('count')).executeTakeFirstOrThrow();
-      return { email: toEmail(first), remaining: Number(count) };
+      // The first unhandled email and how many there are, in one query.
+      const first = await unhandled(tenantId)
+        .selectAll('e')
+        .select(sql<string>`count(*) over ()`.as('remaining'))
+        .orderBy('e.id')
+        .limit(1)
+        .executeTakeFirst();
+      return first ? { email: toEmail(first), remaining: Number(first.remaining) } : null;
     },
     getEmail: async (tenantId, id) => {
       await ensureSeeded(tenantId);
-      const r = await db.selectFrom('emails').selectAll().where('tenant_id', '=', tenantId).where('id', '=', id).executeTakeFirst();
-      return r && toEmail(r);
+      const r = await db
+        .selectFrom('emails as e')
+        .selectAll('e')
+        .select(({ exists, selectFrom }) =>
+          exists(selectFrom('digest_lines as d').select(sql`1`.as('one')).whereRef('d.tenant_id', '=', 'e.tenant_id').whereRef('d.email_id', '=', 'e.id')).as('kept'),
+        )
+        .where('e.tenant_id', '=', tenantId)
+        .where('e.id', '=', id)
+        .executeTakeFirst();
+      return r && { ...toEmail(r), kept: Boolean(r.kept) };
+    },
+    summary: async (tenantId) => {
+      await ensureSeeded(tenantId);
+      // Counted in one aggregate query; the digest is a separate, bounded read.
+      const [counts, digest] = await Promise.all([
+        db
+          .selectFrom('emails as e')
+          .select([
+            sql<string>`count(*) filter (where e.archived)`.as('archived'),
+            sql<string>`count(*) filter (where not e.archived and exists (select 1 from connectors.digest_lines d where d.tenant_id = e.tenant_id and d.email_id = e.id))`.as(
+              'kept',
+            ),
+          ])
+          .where('e.tenant_id', '=', tenantId)
+          .executeTakeFirstOrThrow(),
+        db.selectFrom('digest_lines').select('line').where('tenant_id', '=', tenantId).orderBy('id').execute(),
+      ]);
+      return { archivedCount: Number(counts.archived), keptCount: Number(counts.kept), digest: digest.map((d) => d.line) };
     },
     archive: async (tenantId, id) => {
       await db.updateTable('emails').set({ archived: true }).where('tenant_id', '=', tenantId).where('id', '=', id).execute();

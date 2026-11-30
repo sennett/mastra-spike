@@ -1,6 +1,6 @@
 // Kysely access to the job_executor schema (created by this domain's dbmate migrations).
-import { Kysely, PostgresDialect, type ColumnType, type Generated } from 'kysely';
-import pg from 'pg';
+import type { ColumnType, Generated } from 'kysely';
+import { createSchemaDb } from '../../shared';
 
 export const JOB_EXECUTOR_SCHEMA = 'job_executor';
 
@@ -11,10 +11,12 @@ export interface JobExecutorDatabase {
   jobs: {
     id: string;
     tenant_id: string;
+    idempotency_key: string | null;
     prompt: string;
     instructions: string | null;
     state: string;
     interrupt: Json;
+    hold_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
     pause_requested: Generated<boolean>;
     access: ColumnType<unknown, string, string>;
     current_run_id: string | null;
@@ -28,6 +30,7 @@ export interface JobExecutorDatabase {
   };
   job_runs: {
     run_id: string;
+    tenant_id: string;
     job_id: string;
     reason: string;
     status: string;
@@ -38,20 +41,16 @@ export interface JobExecutorDatabase {
   };
   job_events: {
     id: Generated<string>;
+    tenant_id: string;
     job_id: string;
     at: Timestamp;
     type: string;
     message: string;
+    payload: Json;
   };
 }
 
-export function databaseUrl() {
-  return process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/mastra_spike';
-}
-
-export function createJobExecutorDb(url = databaseUrl()) {
-  return new Kysely<JobExecutorDatabase>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 5 }) }),
-  }).withSchema(JOB_EXECUTOR_SCHEMA);
+export function createJobExecutorDb(url?: string) {
+  return createSchemaDb<JobExecutorDatabase>(JOB_EXECUTOR_SCHEMA, url);
 }
 export type JobExecutorDb = ReturnType<typeof createJobExecutorDb>;

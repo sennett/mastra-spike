@@ -1,13 +1,6 @@
 // Composition root for the Job Executor: its job store, the executor, the job agent with its tools,
-// and its own Mastra instance (separate from the chat domain's).
-//
-// Postgres schemas (one database, shared with the other domains):
-//   job_executor             jobs, runs, events: ours, created by db/migrations (dbmate)
-//   job_executor_mastra      Mastra's tables (threads, messages, run snapshots): created by @mastra/pg
-//   job_executor_mastra_trace Mastra's traces: created by @mastra/pg
-//
-// It has no server of its own for now: it runs in the chat server's process, and its routes and
-// jobs page are mounted there (see index.ts).
+// and its own Mastra instance (separate from the chat domain's; schemas: see AGENTS.md). It has no
+// server of its own for now: it runs in the chat server's process, which mounts its routes.
 import { Mastra } from '@mastra/core/mastra';
 import { MastraCompositeStore } from '@mastra/core/storage';
 import { MastraStorageExporter, Observability, SensitiveDataFilter } from '@mastra/observability';
@@ -16,7 +9,8 @@ import { connectorToolAccess, connectorTools } from '../connectors';
 import { JOB_TOOL_ACCESS } from './access';
 import { createJobAgent } from './agents/job-agent';
 import { overlapAgent } from './agents/overlap-agent';
-import { createJobExecutorDb, databaseUrl } from './db';
+import { databaseUrl } from '../shared';
+import { createJobExecutorDb } from './db';
 import { JobExecutor } from './executor';
 import { pgJobStore } from './store';
 import { createJobTools, gateAll, type JobToolsHost } from './tools';
@@ -30,8 +24,8 @@ export const jobExecutor = new JobExecutor({
 });
 
 const host: JobToolsHost = {
-  getJob: (id) => jobExecutor.getJobRecord(id),
-  recordCompletion: (id, summary) => jobExecutor.recordCompletion(id, summary),
+  getJob: (tenantId, id) => jobExecutor.getJobRecord(tenantId, id),
+  recordCompletion: (tenantId, id, summary) => jobExecutor.recordCompletion(tenantId, id, summary),
 };
 
 // Every tool a job can use, each behind the job gate (cancel and pause checks).

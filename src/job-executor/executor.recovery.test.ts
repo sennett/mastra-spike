@@ -3,7 +3,7 @@
 // recoverJobs(), as the app does on startup. The jobs table is the source of truth: only the
 // current run of an active job is ever recovered.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { completeJob, flush, setupExecutor } from './test-support/fakes';
+import { completeJob, flush, setupExecutor, TENANT } from './test-support/fakes';
 import { memoryJobStore } from './store';
 
 afterEach(() => {
@@ -22,7 +22,7 @@ describe('recoverJobs', () => {
   it('does nothing when no job is active', async () => {
     const { old, restart } = restartable();
     const id = await old.createJob();
-    await old.executor.cancelJob(id);
+    await old.executor.cancelJob(TENANT, id);
 
     const fresh = restart();
     expect(await fresh.executor.recoverJobs()).toEqual({ recovered: 0 });
@@ -41,13 +41,13 @@ describe('recoverJobs', () => {
 
     expect(fresh.jobAgent.recover).toHaveBeenCalledWith(runId, expect.objectContaining({ memory: { thread: id, resource: 'tenant-1' } }));
     expect(fresh.jobAgent.lastRun().options.requestContext.get('jobId')).toBe(id);
-    expect(await store.getRun(runId)).toMatchObject({ recoveries: 1, status: 'running' });
-    expect((await store.listEvents(id)).at(-1)!.type).toBe('recovered');
+    expect(await store.getRun(TENANT, runId)).toMatchObject({ recoveries: 1, status: 'running' });
+    expect((await store.listEvents(TENANT, [id])).at(-1)!.type).toBe('recovered');
 
     await completeJob(fresh.executor, id, 'Done after a restart.');
     await fresh.jobAgent.lastRun().finish();
-    expect(await store.getJob(id)).toMatchObject({ state: 'Completed', result: 'Done after a restart.', currentRunId: runId });
-    expect(await store.listRuns(id)).toHaveLength(1);
+    expect(await store.getJob(TENANT, id)).toMatchObject({ state: 'Completed', result: 'Done after a restart.', currentRunId: runId });
+    expect(await store.listRuns(TENANT, [id])).toHaveLength(1);
   });
 
   it('starts a continuation run for a Running job whose run has no checkpoint', async () => {
@@ -62,9 +62,9 @@ describe('recoverJobs', () => {
     expect(fresh.jobAgent.recover).not.toHaveBeenCalled();
     expect(fresh.jobAgent.stream).toHaveBeenCalledTimes(1);
     expect(fresh.jobAgent.lastRun().input[0].content).toContain('Continue the task');
-    const job = (await store.getJob(id))!;
+    const job = (await store.getJob(TENANT, id))!;
     expect(job.currentRunId).not.toBe(oldRunId);
-    expect((await store.listRuns(id)).map((r) => r.reason)).toEqual(['start', 'continue']);
+    expect((await store.listRuns(TENANT, [id])).map((r) => r.reason)).toEqual(['start', 'continue']);
   });
 
   it('completes a Running job whose agent had already called complete_job', async () => {
@@ -75,7 +75,7 @@ describe('recoverJobs', () => {
     const fresh = restart();
     await fresh.executor.recoverJobs();
 
-    expect(await store.getJob(id)).toMatchObject({ state: 'Completed', result: 'All done.' });
+    expect(await store.getJob(TENANT, id)).toMatchObject({ state: 'Completed', result: 'All done.' });
     expect(fresh.jobAgent.stream).not.toHaveBeenCalled();
     expect(fresh.jobAgent.recover).not.toHaveBeenCalled();
   });
@@ -90,12 +90,12 @@ describe('recoverJobs', () => {
     await fresh.executor.recoverJobs();
     expect(fresh.jobAgent.stream).not.toHaveBeenCalled();
     expect(fresh.jobAgent.recover).not.toHaveBeenCalled();
-    expect((await store.getJob(id))!.state).toBe('Paused');
+    expect((await store.getJob(TENANT, id))!.state).toBe('Paused');
 
-    await fresh.executor.resumeJob(id, 'Keep it');
+    await fresh.executor.resumeJob(TENANT, id, 'Keep it');
     await flush();
     expect(fresh.jobAgent.resume).toHaveBeenCalledWith(runId, { answer: 'Keep it' }, expect.anything());
-    expect((await store.getJob(id))!.state).toBe('Running');
+    expect((await store.getJob(TENANT, id))!.state).toBe('Running');
   });
 
   it('runs the overlap check again for a job that was Starting', async () => {
@@ -107,7 +107,7 @@ describe('recoverJobs', () => {
     await fresh.executor.recoverJobs();
     await flush();
 
-    expect((await store.getJob(id))!.state).toBe('Running');
+    expect((await store.getJob(TENANT, id))!.state).toBe('Running');
     expect(fresh.jobAgent.stream).toHaveBeenCalledTimes(1);
   });
 
@@ -117,7 +117,7 @@ describe('recoverJobs', () => {
     const active = await old.createJob('Tidy the store');
     old.overlapAgent.replyOverlapping(active);
     const held = await old.createJob('Clean up the store');
-    expect((await store.getJob(held))!.interrupt.kind).toBe('overlap');
+    expect((await store.getJob(TENANT, held))!.interrupt.kind).toBe('overlap');
 
     const fresh = restart();
     fresh.jobAgent.activeRunIds = [old.jobAgent.runs[0].runId];
@@ -125,7 +125,7 @@ describe('recoverJobs', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await flush();
 
-    expect((await store.getJob(held))!.state).toBe('Cancelled');
+    expect((await store.getJob(TENANT, held))!.state).toBe('Cancelled');
   });
 
   it('never recovers a run whose job is no longer active, even if Mastra lists it', async () => {
@@ -161,7 +161,7 @@ describe('recoverJobs', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await flush();
     expect(fresh.jobAgent.recover).toHaveBeenCalledTimes(2);
-    expect((await store.getJob(id))!.currentRunId).toBe(runId);
+    expect((await store.getJob(TENANT, id))!.currentRunId).toBe(runId);
   });
 
   it('retries a run another process still claims, once the claim can have lapsed', async () => {
@@ -184,7 +184,7 @@ describe('recoverJobs', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await flush();
     expect(fresh.jobAgent.recover).toHaveBeenCalledTimes(2);
-    expect(await store.getRun(runId)).toMatchObject({ recoveries: 2 });
-    expect((await store.getJob(id))!.state).toBe('Running');
+    expect(await store.getRun(TENANT, runId)).toMatchObject({ recoveries: 2 });
+    expect((await store.getJob(TENANT, id))!.state).toBe('Running');
   });
 });

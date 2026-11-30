@@ -20,7 +20,7 @@ Each top-level folder under `src/` is a domain. `index.ts` is its **public inter
   - `http/` holds the jobs page and the `/jobs-executor/*` routes.
 - `src/connectors/`: the simulated external services (Gmail, Google Drive), their tokens, their agent tools, and the connectors page and `/connectors/*` routes.
 
-Dependencies today: chat → job-executor → connectors, and chat → connectors (to mount its routes). Register a domain's agents, tools, workflows and scorers in that domain's own Mastra instance. For now everything runs in one process (the chat server); later the domains become separate services talking over HTTP.
+Dependencies today: chat → job-executor → connectors, and chat → connectors (to mount its routes). Register an agent (and its workflows and scorers) in the Mastra instance of the domain that runs it. Its tools may come from other domains' interfaces: the job agent, registered in the Job Executor's instance, uses the connectors' tools. For now everything runs in one process (the chat server); later the domains become separate services talking over HTTP.
 
 Dependency rules, checked statically by `npm run lint:deps` (dependency-cruiser, `.dependency-cruiser.cjs`):
 
@@ -55,7 +55,7 @@ The chat agent and the job agent are durable (`createDurableAgent`): every run i
   - The chat server's Mastra recovers interrupted chat turns (`recovery: 'auto'`).
   - The Job Executor recovers its own jobs in `recoverJobs()`. Its own `jobs` table is the source of truth: only the current run of an active job is ever recovered.
 - **Tools must be safe to repeat.** A recovered run can run a tool call again with the same `toolCallId`.
-  - Writes to our own data use an idempotency key built from it (see `process_email`'s digest line).
+  - Build idempotency keys from the effect, not the call (e.g. `keep:<emailId>` for `process_email`'s digest line), so a repeat by a *new* tool call is a no-op too: after a recovery the model can ask again with a fresh `toolCallId`.
   - Chat tools go through the tool-call ledger (`once()` in `src/interface-multi-chat/ledger.ts`).
 - **Runs belong to jobs.** The Job Executor chooses each run's id and records it (`job_runs`, `jobs.current_run_id`) before starting it.
 

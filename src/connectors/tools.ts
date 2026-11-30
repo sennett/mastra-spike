@@ -57,6 +57,15 @@ async function sleepFor(store: ConnectorsStore, tenantId: string, signal?: Abort
   if (signal?.aborted) throw new Error('The run was stopped. Stop now.');
 }
 
+// How to do an inbox-triage job with these tools. It lives next to the tools it describes, so a
+// renamed tool or field can't drift from it. Callers pass it as a job's instructions.
+export const INBOX_TRIAGE_INSTRUCTIONS = `How to do it:
+1. Call next_email to get one email at a time.
+2. If requiresUserDecision is true, call ask_clarification about that email (subject: its id and subject) and follow the answer.
+3. Otherwise decide using the task above.
+4. Call process_email with the email id, the action (archive or keep) and a one-sentence summary.
+5. Repeat until next_email says done, then call complete_job with the summary: first line "Triaged N emails: A archived, K kept.", then "Kept:" with one bullet per line of keptDigest, then "Archived:" with one line describing what kinds of email were archived. Under 150 words.`;
+
 export function createConnectorTools(store: ConnectorsStore) {
   const nextEmail = createTool({
     id: 'next_email',
@@ -72,15 +81,13 @@ export function createConnectorTools(store: ConnectorsStore) {
 
       const next = await store.nextUnhandled(tenantId);
       if (!next) {
-        const state = await store.state(tenantId);
-        const archived = state.emails.filter((e) => e.archived);
-        const kept = state.emails.filter((e) => e.kept && !e.archived);
+        const { archivedCount, keptCount, digest } = await store.summary(tenantId);
         return {
           done: true,
           note: 'Every email has been handled: the task is finished. Finish the job now with your summary.',
-          archivedCount: archived.length,
-          keptCount: kept.length,
-          keptDigest: state.digest,
+          archivedCount,
+          keptCount,
+          keptDigest: digest,
         };
       }
       const { email, remaining } = next;
@@ -111,8 +118,7 @@ export function createConnectorTools(store: ConnectorsStore) {
 
       const email = await store.getEmail(tenantId, emailId);
       if (!email) return { ok: false, error: `No email with id ${emailId}` };
-      const handled = (await store.state(tenantId)).emails.find((e) => e.id === emailId);
-      if (handled?.archived || handled?.kept) {
+      if (email.archived || email.kept) {
         return { ok: true, alreadyHandled: true, emailId, note: 'This email was already handled. Call next_email for the next one.' };
       }
 

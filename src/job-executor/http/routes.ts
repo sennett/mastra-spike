@@ -2,8 +2,12 @@
 // what a job does. Custom routes can't live under /api (reserved for Mastra), so they sit under
 // /jobs-executor.
 import { registerApiRoute } from '@mastra/core/server';
-import type { JobExecutor, OverlapChoice } from '../executor';
+import { OVERLAP_CHOICES, type JobExecutor, type OverlapChoice } from '../executor';
+import { ACTIVE_STATES, FINAL_STATES } from '../store';
 import { JOBS_UI_HTML } from './ui';
+
+// How many finished jobs the jobs page shows; older ones are paged through /jobs-executor/jobs.
+const RECENT_FINISHED = 10;
 
 export function createJobRoutes(executor: JobExecutor, tenantId: string) {
   const run = async (c: any, fn: () => Promise<unknown>) => {
@@ -20,14 +24,39 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
       handler: async (c) => c.html(JOBS_UI_HTML),
     }),
 
+    // What the jobs page polls: every active job plus the most recent finished ones, in detail
+    // (events and runs fetched for all of them in two queries), and the interrupt feed.
     registerApiRoute('/jobs-executor/state', {
       method: 'GET',
-      handler: async (c) =>
-        c.json({
-          tenantId,
-          jobs: await executor.getJobs(tenantId),
-          interrupts: await executor.getInterruptFeed(tenantId),
-        }),
+      handler: async (c) => {
+        const [active, finished] = await Promise.all([
+          executor.listJobs(tenantId, { states: ACTIVE_STATES, limit: 100 }),
+          executor.listJobs(tenantId, { states: FINAL_STATES, limit: RECENT_FINISHED }),
+        ]);
+        const jobs = [...active, ...finished].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+        return c.json({ tenantId, jobs: await executor.getJobDetails(tenantId, jobs), interrupts: await executor.getInterruptFeed(tenantId) });
+      },
+    }),
+
+    // Every job, a page at a time, newest first, without events or runs. Pass the last job of a page
+    // as ?beforeCreatedAt=…&beforeId=… for the next.
+    registerApiRoute('/jobs-executor/jobs', {
+      method: 'GET',
+      handler: async (c) => {
+        const limit = Math.min(Number(c.req.query('limit') ?? 50) || 50, 200);
+        const beforeCreatedAt = c.req.query('beforeCreatedAt');
+        const beforeId = c.req.query('beforeId');
+        const before = beforeCreatedAt && beforeId ? { createdAt: beforeCreatedAt, id: beforeId } : undefined;
+        return c.json({ jobs: await executor.listJobs(tenantId, { limit, before }) });
+      },
+    }),
+
+    registerApiRoute('/jobs-executor/jobs/:id', {
+      method: 'GET',
+      handler: async (c) => {
+        const job = await executor.getJob(tenantId, c.req.param('id'));
+        return job ? c.json(job) : c.json({ error: 'No such job' }, 404);
+      },
     }),
 
     registerApiRoute('/jobs-executor/jobs', {
@@ -39,28 +68,26 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
           .catch(() => ({}) as { prompt?: string; instructions?: string });
         if (!prompt) return c.json({ error: 'prompt is required' }, 400);
         const jobId = await executor.createJob({ prompt, tenantId, instructions });
-        return c.json({ jobId, interrupt: (await executor.getJob(jobId))?.interrupt ?? null });
+        return c.json({ jobId, interrupt: (await executor.getJob(tenantId, jobId))?.interrupt ?? null });
       },
     }),
 
     registerApiRoute('/jobs-executor/jobs/:id/pause', {
       method: 'POST',
-      handler: async (c) => run(c, () => executor.pauseJob(c.req.param('id'))),
+      handler: async (c) => run(c, () => executor.pauseJob(tenantId, c.req.param('id'))),
     }),
 
     registerApiRoute('/jobs-executor/jobs/:id/cancel', {
       method: 'POST',
-      handler: async (c) => run(c, () => executor.cancelJob(c.req.param('id'), 'Cancelled from the jobs page')),
+      handler: async (c) => run(c, () => executor.cancelJob(tenantId, c.req.param('id'), 'Cancelled from the jobs page')),
     }),
 
     registerApiRoute('/jobs-executor/jobs/:id/resolve-overlap', {
       method: 'POST',
       handler: async (c) => {
         const { choice } = await c.req.json<{ choice?: OverlapChoice }>().catch(() => ({}) as { choice?: OverlapChoice });
-        if (!choice || !['abort', 'replace', 'run-both'].includes(choice)) {
-          return c.json({ error: "choice must be 'abort', 'replace' or 'run-both'" }, 400);
-        }
-        return run(c, () => executor.resolveOverlap(c.req.param('id'), choice));
+        if (!choice || !OVERLAP_CHOICES.includes(choice)) return c.json({ error: `choice must be one of: ${OVERLAP_CHOICES.join(', ')}` }, 400);
+        return run(c, () => executor.resolveOverlap(tenantId, c.req.param('id'), choice));
       },
     }),
 
@@ -68,7 +95,7 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
       method: 'POST',
       handler: async (c) => {
         const body = await c.req.json<{ answer?: string }>().catch(() => ({}) as { answer?: string });
-        return run(c, () => executor.resumeJob(c.req.param('id'), body.answer));
+        return run(c, () => executor.resumeJob(tenantId, c.req.param('id'), body.answer));
       },
     }),
   ];
