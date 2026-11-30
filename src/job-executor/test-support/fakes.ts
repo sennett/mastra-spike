@@ -3,7 +3,7 @@
 import { vi } from 'vitest';
 import type { Mastra } from '@mastra/core/mastra';
 import { JobExecutor, type JobExecutorOptions, type JobId } from '../executor';
-import { memoryJobStore, type JobStore, type ToolAccess } from '../store';
+import { memoryJobStore, type JobStore, type ToolAccess } from '../persistence';
 
 // Lets pending promise callbacks (the executor's drive loop and its store writes) run to completion.
 export async function flush() {

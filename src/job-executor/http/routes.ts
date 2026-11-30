@@ -3,7 +3,7 @@
 // /jobs-executor.
 import { registerApiRoute } from '@mastra/core/server';
 import { OVERLAP_CHOICES, type JobExecutor, type OverlapChoice } from '../executor';
-import { ACTIVE_STATES, FINAL_STATES } from '../store';
+import { ACTIVE_STATES, FINAL_STATES } from '../persistence';
 import { JOBS_UI_HTML } from './ui';
 
 // How many finished jobs the jobs page shows; older ones are paged through /jobs-executor/jobs.

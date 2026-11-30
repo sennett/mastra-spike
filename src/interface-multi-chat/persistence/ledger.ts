@@ -5,7 +5,7 @@
 //
 // One interface, two implementations: Postgres (interface_multi_chat.tool_calls) for the app, in
 // memory for unit tests.
-import type { ChatDb } from './db';
+import type { ChatDb } from './postgres';
 
 export type ToolCallStatus = 'started' | 'succeeded' | 'failed';
 export interface ToolCallEntry {

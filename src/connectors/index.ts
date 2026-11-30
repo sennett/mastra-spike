@@ -2,10 +2,9 @@
 // OAuth tokens, the agent tools that use them, and their HTTP routes. The only module other domains
 // may import (enforced by `npm run lint:deps`).
 //
-// State lives in the `connectors` Postgres schema (see db/migrations), so it survives restarts.
-import { createConnectorsDb } from './db';
+// State lives in the `connectors` Postgres schema (see persistence/migrations), so it survives restarts.
 import { createConnectorRoutes as routesFor } from './http/routes';
-import { pgConnectorsStore } from './store';
+import { createConnectorsDb, pgConnectorsStore } from './persistence';
 import { createConnectorTools } from './tools';
 
 // What a tool reads and writes, so callers can tell whether two runs could conflict. Owned here, since

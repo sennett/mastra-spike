@@ -3,7 +3,7 @@
 import { createTool } from '@mastra/core/tools';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { memoryJobStore, type JobStore } from './store';
+import { memoryJobStore, type JobStore } from './persistence';
 import { createJobTools, gateAll, type JobToolsHost } from './tools';
 
 let store: JobStore;

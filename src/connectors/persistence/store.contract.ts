@@ -1,9 +1,9 @@
-// Behaviour every ConnectorsStore must have. Run against the in-memory store (store.test.ts, offline)
-// and the Postgres store (store.db.test.ts, `npm run test:db`), so the two can't drift apart.
+// Behaviour every ConnectorsStore must have. Run against the in-memory store (in-memory.test.ts, offline)
+// and the Postgres store (postgres.db.test.ts, `npm run test:db`), so the two can't drift apart.
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_INBOX_IDS, DEFAULT_LATENCY_MS } from './fixtures';
-import type { ConnectorsStore } from './store';
+import { DEFAULT_INBOX_IDS, DEFAULT_LATENCY_MS } from '../fixtures';
+import type { ConnectorsStore } from './istore';
 
 export function connectorsStoreContract(name: string, makeStore: () => ConnectorsStore) {
   describe(`ConnectorsStore contract: ${name}`, () => {

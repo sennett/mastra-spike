@@ -2,7 +2,7 @@
 // reset for tests, and a small page at /connectors-ui. Mounted by whichever server hosts them.
 import { registerApiRoute } from '@mastra/core/server';
 import { CONNECTORS, type ConnectorName, type InboxSpec } from '../fixtures';
-import type { ConnectorsStore } from '../store';
+import type { ConnectorsStore } from '../persistence';
 import { CONNECTORS_UI_HTML } from './ui';
 
 const isConnector = (c: string): c is ConnectorName => (CONNECTORS as string[]).includes(c);

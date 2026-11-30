@@ -1,115 +1,39 @@
-// State of the simulated connectors, per tenant: the Gmail inbox, the Drive "Inbox digest" document,
-// OAuth tokens, and the simulated latency. Two implementations of one interface: Postgres for the
-// app (state survives restarts), in memory for unit tests.
-//
-// A tenant is seeded with the defaults (10 emails, 20s latency, Gmail connected, Drive not) the
-// first time it is used (safe when two first uses race), and re-seeded by reset().
-import { sql } from 'kysely';
-import type { ConnectorsDb } from './db';
-import {
-  CONNECTORS,
-  DEFAULT_GRANTS,
-  DEFAULT_LATENCY_MS,
-  seedEmails,
-  type ConnectorName,
-  type Email,
-  type InboxSpec,
-} from './fixtures';
+// The Postgres ConnectorsStore, for the app: Kysely access to the `connectors` schema (created by this
+// domain's dbmate migrations, in ./migrations) and the adapter on top of it.
+import { sql, type Generated } from 'kysely';
+import { createSchemaDb } from '../../shared';
+import { CONNECTORS, DEFAULT_GRANTS, DEFAULT_LATENCY_MS, seedEmails, type ConnectorName, type Email, type InboxSpec } from '../fixtures';
+import type { ConnectorsStore } from './istore';
 
-export interface ConnectorsState {
-  emails: Array<{ id: string; archived: boolean; kept: boolean }>;
-  digest: string[];
-  tokens: Record<ConnectorName, boolean>;
-  toolLatencyMs: number;
-}
+export const CONNECTORS_SCHEMA = 'connectors';
 
-// An email, and whether it has been handled: archived, or kept (it has a line in the digest).
-export type EmailStatus = Email & { kept: boolean };
-
-export interface InboxSummary {
-  archivedCount: number;
-  // Kept and not archived.
-  keptCount: number;
-  digest: string[];
-}
-
-export interface ConnectorsStore {
-  reset(tenantId: string, options?: { emails?: InboxSpec; latencyMs?: number }): Promise<void>;
-  // The first email still in the inbox that hasn't been handled (archived, or kept in the digest).
-  nextUnhandled(tenantId: string): Promise<{ email: Email; remaining: number } | null>;
-  getEmail(tenantId: string, id: string): Promise<EmailStatus | undefined>;
-  summary(tenantId: string): Promise<InboxSummary>;
-  archive(tenantId: string, id: string): Promise<void>;
-  // Adds a digest line for the email. A repeat with the same idempotency key adds nothing.
-  keep(tenantId: string, emailId: string, line: string, idempotencyKey: string): Promise<void>;
-  hasToken(tenantId: string, connector: ConnectorName): Promise<boolean>;
-  setToken(tenantId: string, connector: ConnectorName, granted: boolean): Promise<void>;
-  latencyMs(tenantId: string): Promise<number>;
-  state(tenantId: string): Promise<ConnectorsState>;
-}
-
-// ---------- In memory (unit tests) ----------
-
-export function memoryConnectorsStore(): ConnectorsStore {
-  type Tenant = { emails: Email[]; digest: Array<{ emailId: string; line: string; key: string }>; tokens: Record<ConnectorName, boolean>; latencyMs: number };
-  const tenants = new Map<string, Tenant>();
-  const seed = (tenantId: string, options: { emails?: InboxSpec; latencyMs?: number } = {}) => {
-    const t: Tenant = {
-      emails: seedEmails(options.emails),
-      digest: [],
-      tokens: { ...DEFAULT_GRANTS },
-      latencyMs: Math.max(0, options.latencyMs ?? DEFAULT_LATENCY_MS),
-    };
-    tenants.set(tenantId, t);
-    return t;
+export interface ConnectorsDatabase {
+  emails: {
+    tenant_id: string;
+    id: string;
+    from_address: string;
+    subject: string;
+    body: string;
+    date: string;
+    archived: boolean;
   };
-  const get = (tenantId: string) => tenants.get(tenantId) ?? seed(tenantId);
-  const kept = (t: Tenant, id: string) => t.digest.some((d) => d.emailId === id);
-
-  return {
-    reset: async (tenantId, options) => void seed(tenantId, options),
-    nextUnhandled: async (tenantId) => {
-      const t = get(tenantId);
-      const open = t.emails.filter((e) => !e.archived && !kept(t, e.id));
-      return open.length ? { email: { ...open[0] }, remaining: open.length } : null;
-    },
-    getEmail: async (tenantId, id) => {
-      const t = get(tenantId);
-      const e = t.emails.find((x) => x.id === id);
-      return e && { ...e, kept: kept(t, e.id) };
-    },
-    summary: async (tenantId) => {
-      const t = get(tenantId);
-      return {
-        archivedCount: t.emails.filter((e) => e.archived).length,
-        keptCount: t.emails.filter((e) => !e.archived && kept(t, e.id)).length,
-        digest: t.digest.map((d) => d.line),
-      };
-    },
-    archive: async (tenantId, id) => {
-      const e = get(tenantId).emails.find((x) => x.id === id);
-      if (e) e.archived = true;
-    },
-    keep: async (tenantId, emailId, line, key) => {
-      const t = get(tenantId);
-      if (!t.digest.some((d) => d.key === key)) t.digest.push({ emailId, line, key });
-    },
-    hasToken: async (tenantId, c) => get(tenantId).tokens[c],
-    setToken: async (tenantId, c, granted) => void (get(tenantId).tokens[c] = granted),
-    latencyMs: async (tenantId) => get(tenantId).latencyMs,
-    state: async (tenantId) => {
-      const t = get(tenantId);
-      return {
-        emails: t.emails.map((e) => ({ id: e.id, archived: e.archived, kept: kept(t, e.id) })),
-        digest: t.digest.map((d) => d.line),
-        tokens: { ...t.tokens },
-        toolLatencyMs: t.latencyMs,
-      };
-    },
+  digest_lines: {
+    id: Generated<string>;
+    tenant_id: string;
+    email_id: string;
+    line: string;
+    idempotency_key: string;
+    created_at: Generated<Date>;
   };
+  tokens: { tenant_id: string; connector: string; granted: boolean };
+  settings: { tenant_id: string; tool_latency_ms: number };
 }
 
-// ---------- Postgres (the app) ----------
+export function createConnectorsDb(url?: string) {
+  return createSchemaDb<ConnectorsDatabase>(CONNECTORS_SCHEMA, url);
+}
+export type ConnectorsDb = ReturnType<typeof createConnectorsDb>;
+
 
 export function pgConnectorsStore(db: ConnectorsDb): ConnectorsStore {
   type Tx = Parameters<Parameters<ReturnType<ConnectorsDb['transaction']>['execute']>[0]>[0];

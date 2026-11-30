@@ -10,9 +10,8 @@ import { JOB_TOOL_ACCESS } from './access';
 import { createJobAgent } from './agents/job-agent';
 import { overlapAgent } from './agents/overlap-agent';
 import { databaseUrl } from '../shared';
-import { createJobExecutorDb } from './db';
 import { JobExecutor } from './executor';
-import { pgJobStore } from './store';
+import { createJobExecutorDb, pgJobStore } from './persistence';
 import { createJobTools, gateAll, type JobToolsHost } from './tools';
 
 export const JOB_AGENT_ID = 'jobAgent';

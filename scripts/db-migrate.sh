@@ -10,7 +10,7 @@ DATABASE_URL="${DATABASE_URL:-$(grep -s '^DATABASE_URL=' .env | cut -d= -f2- || 
 DATABASE_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/mastra_spike}"
 for entry in connectors:src/connectors job_executor:src/job-executor interface_multi_chat:src/interface-multi-chat; do
   schema="${entry%%:*}"
-  dir="${entry#*:}/db/migrations"
+  dir="${entry#*:}/persistence/migrations"
   echo "== $schema ($dir)"
   npx dbmate --url "${DATABASE_URL}?sslmode=disable&search_path=${schema}" \
     --migrations-dir "$dir" --migrations-table "${schema}.schema_migrations" --no-dump-schema "${@:-up}"

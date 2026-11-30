@@ -1,7 +1,7 @@
 // Concurrency and idempotency: every state change is a conditional transition, so concurrent changes
 // can't overwrite each other, and a repeated request does nothing twice.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { memoryJobStore } from './store';
+import { memoryJobStore } from './persistence';
 import { completeJob, flush, setupExecutor, TENANT } from './test-support/fakes';
 
 afterEach(() => {

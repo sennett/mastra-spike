@@ -19,7 +19,7 @@ vi.mock('../../job-executor', () => ({
 }));
 
 import * as jobExecutor from '../../job-executor';
-import { memoryToolCallLedger, type ToolCallLedger } from '../ledger';
+import { memoryToolCallLedger, type ToolCallLedger } from '../persistence';
 import { INBOX_TRIAGE_INSTRUCTIONS } from '../../connectors';
 import { createChatJobTools } from './job-tools';
 
