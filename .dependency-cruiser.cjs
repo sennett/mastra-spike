@@ -1,7 +1,8 @@
 // Dependency rules, checked statically by `npm run lint:deps` (dependency-cruiser).
 //
-// Every top-level folder under src/ is a domain (today: interface-multi-chat, job-executor, connectors; shared holds infrastructure). The
-// rules are generic, so a new domain gets them automatically:
+// Every top-level folder under src/ is a domain (today: interface-multi-chat, job-executor,
+// connectors; shared holds infrastructure). The rules are generic, so a new domain gets them
+// automatically:
 //   1. A domain may use another domain only through its public interface, src/<domain>/index.ts.
 //   2. Domains may not depend on each other in both directions (no cycle between domains).
 //   3. No import cycle between files, including files inside the same domain.

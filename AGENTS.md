@@ -45,7 +45,8 @@ Local Postgres runs in docker compose: `npm run db:up`, then `npm run db:migrate
   - `index.ts` is its public export: the rest of the domain imports only this.
   - `istore.ts`: the store interface. `postgres.ts`: the Kysely schema types and the Postgres adapter (the app). `in-memory.ts`: the in-memory adapter for unit tests (data storage, not agent memory). `migrations/`: dbmate migrations.
   - The chat domain is organised per use case instead: `ledger.ts` holds the tool-call ledger's interface and both adapters, and `postgres.ts` only the schema's connection and table types.
-  - Enforced by `npm run lint:deps`: only files in a `persistence/` folder may import Kysely or `pg`, the rest of the domain goes through `persistence/index.ts`, and every `.sql` file is in a `persistence/migrations/` folder. `src/shared/persistence` holds the shared Postgres connection helper.
+  - Enforced by `npm run lint:deps`: only files in a `persistence/` folder may import Kysely or `pg`, the rest of the domain goes through `persistence/index.ts`, and every `.sql` file is in a `persistence/migrations/` folder. `src/shared/persistence` holds the shared Kysely helper, which only persistence folders may use.
+  - `npm run db:migrate` runs every `src/*/persistence/migrations` folder, into the schema named after the domain (`-` becomes `_`), so a new domain needs no script change.
 - **Application code:** uses Kysely, only inside `src/<domain>/persistence/`. Never write to another domain's schema.
 - **New tables and columns:** add a new dbmate migration with `npx dbmate new <name>` in the domain's migrations folder. Don't edit a migration that has been merged.
 - **Mastra's schemas:** never migrate these yourself. `PostgresStore` creates and upgrades them on startup.
