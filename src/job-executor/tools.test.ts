@@ -3,6 +3,7 @@
 import { createTool } from '@mastra/core/tools';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { tenantContextEntries } from '../auth';
 import { memoryJobStore, type JobStore } from './persistence';
 import { createJobTools, gateAll, type JobToolsHost } from './tools';
 
@@ -13,7 +14,7 @@ const JOB = 'job-1';
 const TENANT = 't';
 
 const ctx = (extra: { resumeData?: unknown; jobId?: string | null } = {}) => ({
-  requestContext: new Map(extra.jobId === null ? [] : [['jobId', extra.jobId ?? JOB], ['tenantId', TENANT]]),
+  requestContext: new Map<string, string>(extra.jobId === null ? [] : [['jobId', extra.jobId ?? JOB], ...tenantContextEntries(TENANT)]),
   agent: { toolCallId: 'call-1', suspend, resumeData: extra.resumeData },
 });
 // The payload of the first suspend() call (Mastra passes extra arguments after it).

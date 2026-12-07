@@ -4,7 +4,7 @@
 //
 // Today callers import this directly, in-process. Later the Job Executor becomes its own service and
 // these functions become calls to its HTTP API, so the surface is small, async, serialisable, and
-// scoped to a tenant on every call (the tenant will then come from the caller's credentials).
+// scoped to a tenant on every call (over HTTP the tenant comes from the caller's bearer token).
 import type { JobId, JobScope, OverlapChoice, TenantId } from './executor';
 import { createJobRoutes } from './http/routes';
 import { jobExecutor, jobExecutorMastra } from './mastra';
@@ -52,5 +52,6 @@ export const resolveOverlap = (tenantId: TenantId, id: JobId, choice: OverlapCho
 export const registerInterruptListener = (listener: Parameters<typeof jobExecutor.registerInterruptListener>[0]) =>
   jobExecutor.registerInterruptListener(listener);
 
-// The jobs page and /jobs-executor/* routes for one tenant, for whichever server hosts them.
-export const createJobExecutorRoutes = (tenantId: TenantId) => createJobRoutes(jobExecutor, tenantId);
+// The jobs page and /jobs-executor/* routes, for whichever server hosts them. Each request acts for
+// the tenant in its bearer token, so the server must use src/auth's provider as its server.auth.
+export const createJobExecutorRoutes = () => createJobRoutes(jobExecutor);

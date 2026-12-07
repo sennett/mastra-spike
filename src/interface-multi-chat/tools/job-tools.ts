@@ -7,6 +7,7 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 // Other domains: their public interfaces only.
+import { tenantIdFrom } from '../../auth';
 import { INBOX_TRIAGE_INSTRUCTIONS } from '../../connectors';
 import * as jobExecutor from '../../job-executor';
 import { OVERLAP_CHOICES, type OverlapChoice, type OverlapDetected } from '../../job-executor';
@@ -34,8 +35,13 @@ const overlapQuestionSchema = z.object({
 const keyFor = (ctx: any, tool: string) => (ctx?.agent?.toolCallId ? `${tool}:${ctx.agent.toolCallId}` : undefined);
 const errorResult = (e: any) => ({ ok: false, error: `${e?.message ?? e}. Use list_jobs to check job ids and states.` });
 
-export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
-  const run = <T>(ctx: any, tool: string, fn: () => Promise<T>) => once(ledger, tenantId, keyFor(ctx, tool), tool, fn);
+export function createChatJobTools(ledger: ToolCallLedger) {
+  // Every call acts for the tenant of the chat turn that made it: the server's auth puts it in the
+  // turn's request context, and the durable run keeps it there after a resume or recovery.
+  const run = <T>(ctx: any, tool: string, fn: (tenantId: string) => Promise<T>) => {
+    const tenantId = tenantIdFrom(ctx?.requestContext);
+    return once(ledger, tenantId, keyFor(ctx, tool), tool, () => fn(tenantId));
+  };
 
   // Chat agent -> Job Executor. Starts a job; it runs in the background. If the new job overlaps an
   // active one, the Job Executor holds it and this tool asks the user itself, by suspending with the
@@ -52,6 +58,7 @@ export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
     resumeSchema: z.object({ choice: overlapChoice }),
     execute: async ({ prompt }, context) => {
       const agent = context?.agent;
+      const tenantId = tenantIdFrom(context?.requestContext);
 
       // Resumed with the user's answer to the overlap question: resolve the held job, don't create one.
       if (agent?.resumeData) {
@@ -131,7 +138,7 @@ export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
     id: 'list_jobs',
     description: 'List the latest background jobs with their state, result, and any interrupt waiting on the user.',
     inputSchema: z.object({}),
-    execute: async () => ({ jobs: await jobExecutor.listJobs(tenantId, { limit: 20 }), viewJobsAt: JOBS_UI_URL }),
+    execute: async (_input, ctx) => ({ jobs: await jobExecutor.listJobs(tenantIdFrom(ctx?.requestContext), { limit: 20 }), viewJobsAt: JOBS_UI_URL }),
   });
 
   // Pause a running job. Uses the interrupt path: the job pauses at its next tool call.
@@ -141,7 +148,7 @@ export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
       'Pause a running background job. It pauses at its next step and keeps its progress; it can be resumed later from the jobs page.',
     inputSchema: z.object({ jobId: z.string().describe('The job id, e.g. job-1a2b3c4d.') }),
     execute: async ({ jobId }, ctx) =>
-      run(ctx, 'pause_job', async () => {
+      run(ctx, 'pause_job', async (tenantId) => {
         const job = await jobExecutor.getJob(tenantId, jobId);
         if (!job) return { ok: false, error: `No job with id ${jobId}. Use list_jobs to find it.` };
         if (job.state !== 'Running') return { ok: false, error: `Job ${jobId} is ${job.state}, so it can't be paused.` };
@@ -160,7 +167,7 @@ export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
       choice: overlapChoice,
     }),
     execute: async ({ jobId, choice }, ctx) =>
-      run(ctx, 'resolve_job_overlap', async () => {
+      run(ctx, 'resolve_job_overlap', async (tenantId) => {
         try {
           const { cancelled, started } = await jobExecutor.resolveOverlap(tenantId, jobId, choice);
           return { ok: true, choice, cancelled, started, viewJobsAt: JOBS_UI_URL };
@@ -179,7 +186,7 @@ export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
       answer: z.string().optional().describe("The user's answer, only when the job asked a clarification question."),
     }),
     execute: async ({ jobId, answer }, ctx) =>
-      run(ctx, 'resume_job', async () => {
+      run(ctx, 'resume_job', async (tenantId) => {
         try {
           await jobExecutor.resumeJob(tenantId, jobId, answer);
           return { ok: true, jobId, state: (await jobExecutor.getJob(tenantId, jobId))!.state, viewJobsAt: JOBS_UI_URL };
@@ -199,7 +206,7 @@ export function createChatJobTools(ledger: ToolCallLedger, tenantId: string) {
       reason: z.string().optional().describe('Why the user cancelled it, in a few words.'),
     }),
     execute: async ({ jobId, reason }, ctx) =>
-      run(ctx, 'cancel_job', async () => {
+      run(ctx, 'cancel_job', async (tenantId) => {
         try {
           await jobExecutor.cancelJob(tenantId, jobId, reason ? `Cancelled by user: ${reason}` : 'Cancelled by user');
           return { ok: true, jobId, state: 'Cancelled' };

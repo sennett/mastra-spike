@@ -6,6 +6,7 @@
 // with the choices) and applies the answer when the run is resumed. Every side effect goes through
 // the tool-call ledger, so a call replayed after crash recovery doesn't repeat it.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { tenantContextEntries } from '../../auth';
 
 vi.mock('../../job-executor', () => ({
   OVERLAP_CHOICES: ['abort', 'replace', 'run-both'],
@@ -45,15 +46,17 @@ const heldJob = {
 } as any;
 
 const suspend = vi.fn(async (_payload: unknown) => {});
-const agentCtx = (extra: Record<string, unknown> = {}) => ({ agent: { threadId: 'chat-1', toolCallId: 'call-1', suspend, ...extra } });
+// The tenant of the chat turn, as the server's auth puts it in the request context.
+const tenantCtx = (tenantId = TENANT) => ({ requestContext: new Map(tenantContextEntries(tenantId)) });
+const agentCtx = (extra: Record<string, unknown> = {}) => ({ ...tenantCtx(), agent: { threadId: 'chat-1', toolCallId: 'call-1', suspend, ...extra } });
 const resumeCtx = (jobId: string | undefined, choice: string) => agentCtx({ resumeData: { choice }, suspendPayload: jobId ? { jobId } : {} });
-const exec = (tool: any, input: any, ctx: unknown = {}) => tool.execute(input, ctx) as Promise<any>;
+const exec = (tool: any, input: any, ctx: unknown = tenantCtx()) => tool.execute(input, ctx) as Promise<any>;
 
 beforeEach(() => {
   for (const fn of Object.values(je)) if (typeof fn === 'function' && 'mockReset' in fn) (fn as any).mockReset();
   suspend.mockClear();
   ledger = memoryToolCallLedger();
-  tools = createChatJobTools(ledger, TENANT);
+  tools = createChatJobTools(ledger);
 });
 
 describe('create_job', () => {
@@ -142,7 +145,7 @@ describe('create_job', () => {
       je.createJob.mockResolvedValue(heldJob);
       je.getJob.mockResolvedValue(heldJob);
 
-      const out = await exec(tools.create_job, { prompt: 'Clean up my email' }, {});
+      const out = await exec(tools.create_job, { prompt: 'Clean up my email' }, tenantCtx());
 
       expect(out).toMatchObject({ needsUserConfirmation: true, overlappingJobs: [{ jobId: 'job-old' }] });
     });
@@ -256,5 +259,26 @@ describe('cancel_job, resume_job, resolve_job_overlap', () => {
     ] as const) {
       expect(await exec(tool, input)).toMatchObject({ ok: false, error: expect.stringContaining('not paused') });
     }
+  });
+});
+
+describe('the tenant', () => {
+  it('comes from each chat turn, not from the tools', async () => {
+    je.listJobs.mockResolvedValue([]);
+    await exec(tools.list_jobs, {}, tenantCtx('tenant-a'));
+    await exec(tools.list_jobs, {}, tenantCtx('tenant-b'));
+    expect(je.listJobs.mock.calls.map(([tenantId]) => tenantId)).toEqual(['tenant-a', 'tenant-b']);
+
+    je.getJob.mockResolvedValue(runningJob);
+    await exec(tools.pause_job, { jobId: 'job-new' }, { ...tenantCtx('tenant-b'), agent: { toolCallId: 'call-9' } });
+    expect(je.pauseJob).toHaveBeenCalledWith('tenant-b', 'job-new');
+  });
+
+  it("refuses to act for nobody: a turn without a tenant fails before touching the Job Executor", async () => {
+    await expect(exec(tools.create_job, { prompt: 'Triage my inbox' }, { agent: { toolCallId: 'call-1', suspend } })).rejects.toThrow(/No tenant/);
+    await expect(exec(tools.list_jobs, {}, {})).rejects.toThrow(/No tenant/);
+    await expect(exec(tools.cancel_job, { jobId: 'job-new' }, {})).rejects.toThrow(/No tenant/);
+    expect(je.createJob).not.toHaveBeenCalled();
+    expect(je.cancelJob).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 // The connector tools, run against the in-memory store with a fake agent context. They know nothing
 // about jobs: the tenant comes from the run's request context.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { tenantContextEntries } from '../auth';
 import { memoryConnectorsStore, type ConnectorsStore } from './persistence';
 import { createConnectorTools } from './tools';
 
@@ -12,7 +13,7 @@ let tools: ReturnType<typeof createConnectorTools>;
 let suspend: ReturnType<typeof vi.fn>;
 
 const ctx = (extra: { toolCallId?: string; abortSignal?: AbortSignal; tenantId?: string | null } = {}) => ({
-  requestContext: new Map(extra.tenantId === null ? [] : [['tenantId', extra.tenantId ?? TENANT]]),
+  requestContext: new Map(extra.tenantId === null ? [] : tenantContextEntries(extra.tenantId ?? TENANT)),
   abortSignal: extra.abortSignal,
   agent: { toolCallId: extra.toolCallId ?? 'call-1', suspend },
 });
@@ -131,5 +132,5 @@ describe('process_email', () => {
 });
 
 it('refuses to run without a tenant in the request context', async () => {
-  await expect(call('next_email', {}, { tenantId: null })).rejects.toThrow(/tenantId/);
+  await expect(call('next_email', {}, { tenantId: null })).rejects.toThrow(/No tenant/);
 });

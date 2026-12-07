@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
+import { tenantContextEntries } from '../auth';
 import { accessFor, conflicts } from './access';
 import {
   ACTIVE_STATES,
@@ -488,7 +489,7 @@ export class JobExecutor {
       // Kept with the durable run, so tools still find their job after a resume or recovery.
       requestContext: new RequestContext([
         ['jobId', job.id],
-        ['tenantId', job.tenantId],
+        ...tenantContextEntries(job.tenantId),
       ]),
       closeOnSuspend: true,
       onSuspended: (data: { suspendPayload?: unknown }) => {

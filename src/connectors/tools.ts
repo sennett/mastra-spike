@@ -1,5 +1,5 @@
 // Agent tools for the simulated Gmail and Google Drive. They know nothing about jobs: whoever runs
-// them passes the tenant in the run's request context (`tenantId`).
+// them passes the tenant in the run's request context (see src/auth: tenantIdFrom).
 //
 // - A missing or revoked token suspends the tool with a `permission` interrupt. Resuming re-runs the
 //   same call, which re-checks the token, so resuming without connecting just suspends again.
@@ -10,6 +10,7 @@
 //   effect, not the call: an email is kept at most once, and an email already handled is left alone.
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
+import { tenantIdFrom } from '../auth';
 import { needsUserDecision, type ConnectorName } from './fixtures';
 import type { ConnectorsStore } from './persistence';
 
@@ -31,11 +32,8 @@ const permissionSchema = z.object({
 });
 const resumeSchema = z.object({ answer: z.string() });
 
-function tenantFrom(ctx: any): string {
-  const tenantId = ctx?.requestContext?.get?.('tenantId');
-  if (!tenantId) throw new Error('No tenantId in the request context: connector tools must be run for a tenant.');
-  return tenantId;
-}
+// Connector tools must be run for a tenant: this throws if the run has none.
+const tenantFrom = (ctx: any): string => tenantIdFrom(ctx?.requestContext);
 
 function permissionNeeded(tool: string, connector: ConnectorName) {
   return {

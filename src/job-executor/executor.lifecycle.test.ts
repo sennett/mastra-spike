@@ -1,6 +1,7 @@
 // Generic job lifecycle: start, runs, completion, continuation, failure, pause, cancel. No knowledge
 // of what a job does.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { tenantIdFrom } from '../auth';
 import { completeJob, flush, setupExecutor, TENANT } from './test-support/fakes';
 
 const types = (events: { type: string }[]) => events.map((e) => e.type);
@@ -30,7 +31,7 @@ describe('createJob', () => {
 
     expect(options.memory).toEqual({ thread: id, resource: TENANT });
     expect(options.requestContext.get('jobId')).toBe(id);
-    expect(options.requestContext.get('tenantId')).toBe(TENANT);
+    expect(tenantIdFrom(options.requestContext)).toBe(TENANT);
     expect(input[0].content).toContain('Tidy up the store');
   });
 

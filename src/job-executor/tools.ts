@@ -1,10 +1,11 @@
 // The Job Executor's own tools, and the gate every tool a job runs goes through. Nothing here is
 // specific to any kind of job.
 //
-// Tools find their job through the run's request context (`tenantId`, `jobId`), which Mastra keeps
-// with a durable run, so it is still there when a run is resumed or recovered after a restart.
+// Tools find their job through the run's request context (its tenant, see src/auth, and `jobId`),
+// which Mastra keeps with a durable run, so it is still there when a run is resumed or recovered after a restart.
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
+import { tenantIdFrom } from '../auth';
 import type { JobId, JobRecord, TenantId } from './persistence';
 
 // What the tools need from the executor.
@@ -19,9 +20,8 @@ const resumeSchema = z.object({ answer: z.string() });
 
 export function jobFrom(ctx: any): { tenantId: TenantId; jobId: JobId } {
   const jobId = ctx?.requestContext?.get?.('jobId');
-  const tenantId = ctx?.requestContext?.get?.('tenantId');
-  if (!jobId || !tenantId) throw new Error('This tool can only run inside a job (no jobId or tenantId in the request context).');
-  return { tenantId, jobId };
+  if (!jobId) throw new Error('This tool can only run inside a job (no jobId in the request context).');
+  return { tenantId: tenantIdFrom(ctx?.requestContext), jobId };
 }
 
 export function createJobTools(host: JobToolsHost) {
