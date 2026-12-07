@@ -31,11 +31,13 @@
     "@mastra/memory": "1.41.2",
     "@mastra/observability": "1.24.2",
     "@mastra/pg": "1.37.0",
+    "jose": "6.2.18",
     "kysely": "0.29.9",
     "pg": "8.23.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@mastra/deployer": "1.85.0",
     "@types/node": "^24.19.4",
     "@types/pg": "8.23.1",
     "dbmate": "2.38.2",

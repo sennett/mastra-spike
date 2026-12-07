@@ -1,0 +1,15 @@
+// The auth domain's public interface: the only module other domains may import.
+//
+// - TenantJwtAuth: the server's auth provider (`server.auth`). It checks every request's bearer token.
+// - tenantIdFrom(): the tenant of a request or run, read from its request context.
+// - tenantContextEntries(): the same, for runs started without a request.
+// Tokens themselves are verified in ./token, and nowhere else.
+import { TenantJwtAuth } from './provider';
+import { secretFromEnv } from './token';
+
+export { TenantJwtAuth } from './provider';
+export { tenantContextEntries, tenantIdFrom } from './tenant';
+export { signTenantToken, type TenantPrincipal } from './token';
+
+// The provider for this server, with the secret from AUTH_JWT_SECRET. Throws if it isn't set.
+export const tenantAuthFromEnv = () => new TenantJwtAuth({ secret: secretFromEnv() });
