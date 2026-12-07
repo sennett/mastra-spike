@@ -24,8 +24,8 @@ Each top-level folder under `src/` is a domain. `index.ts` is its **public inter
   - `mastra.ts` is its composition root: the job store, the executor, one durable job agent, its tools, and its own Mastra instance.
   - `http/` holds the jobs page and the `/jobs-executor/*` routes.
 - `src/connectors/`: the simulated external services (Gmail, Google Drive), their tokens, their agent tools, and the connectors page and `/connectors/*` routes.
-- `src/auth/`: bearer tokens and tenants. It holds the server's auth provider and the one place a token is verified (`token.ts`), and says where a request's or run's tenant lives (`tenantIdFrom`).
-- `src/shared/`: infrastructure any domain may use (the database URL, the pages' token script). It's not a domain and owns no data.
+- `src/auth/`: bearer tokens and tenants. It holds the server's auth provider and the one place a token is verified (`token.ts`), says where a request's or run's tenant lives (`tenantIdFrom`), and gives the public pages their token handling (`ui.ts`).
+- `src/shared/`: infrastructure any domain may use (the database URL). It's not a domain and owns no data.
 
 Dependencies today: chat → job-executor → connectors, chat → connectors (to mount its routes), and every domain → auth. Register an agent (and its workflows and scorers) in the Mastra instance of the domain that runs it. Its tools may come from other domains' interfaces: the job agent, registered in the Job Executor's instance, uses the connectors' tools. For now everything runs in one process (the chat server); later the domains become separate services talking over HTTP.
 
@@ -43,7 +43,7 @@ Use the `dev` and `build` scripts in `package.json`, not `mastra dev` or `mastra
 Every request acts for one tenant, taken from its bearer token. A tenant is one person: the token's `sub`.
 
 - **Every route is behind auth.** The chat server sets `server.auth` to `src/auth`'s provider, so Mastra checks the token before every built-in (`/api/*`) and custom route, and answers 401 if it's missing or invalid.
-  - New custom routes are protected by default. Only static pages with no data may set `requiresAuth: false`; they read the token from their URL fragment (`PAGE_AUTH_SCRIPT` in `src/shared`).
+  - New custom routes are protected by default. Only static pages with no data may set `requiresAuth: false`; they read the token from their URL fragment (`PAGE_AUTH_SCRIPT` from `src/auth`).
   - Each domain's `http/routes.test.ts` checks every route its factory returns refuses a request without a token, so a new route is covered automatically.
 - **Tokens are verified only in `src/auth/token.ts`.** HS256, signed with `AUTH_JWT_SECRET`, from our issuer, with `exp` and `sub`. Its tests cover every way a token can be wrong. Mint one locally with `npm run token -- <user>`.
 - **Read the tenant with `tenantIdFrom(requestContext)`, never from a request body or a plain request-context key.** Clients can set plain keys (e.g. `tenantId`) through a request body. The tenant lives in the reserved resource-id key, which only the server's auth can set, and which durable runs keep across recovery.

@@ -1,6 +1,6 @@
 // Quick-and-dirty jobs page. Polls /jobs-executor/state and renders jobs, their runs, events and
 // interrupts. Generic: nothing here knows what a job does.
-import { PAGE_AUTH_SCRIPT } from '../../shared';
+import { PAGE_AUTH_SCRIPT } from '../../auth';
 
 export const JOBS_UI_HTML = /* html */ `<!doctype html>
 <html lang="en">

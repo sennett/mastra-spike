@@ -1,6 +1,6 @@
 // Quick-and-dirty page for the simulated connectors: OAuth tokens, the fake inbox and the Drive
 // digest. Polls /connectors/state.
-import { PAGE_AUTH_SCRIPT } from '../../shared';
+import { PAGE_AUTH_SCRIPT } from '../../auth';
 
 export const CONNECTORS_UI_HTML = /* html */ `<!doctype html>
 <html lang="en">
