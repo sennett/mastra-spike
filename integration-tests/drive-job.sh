@@ -15,13 +15,13 @@ REVOKE_AT=2     # emails handled when the script revokes Gmail
 
 setup_inbox "$EMAILS" "$LATENCY_MS"
 # The question a job is waiting on: its subject and text.
-job_question() { curl -s $B/state | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]).interrupt||{};console.log((i.scope||"")+" "+(i.reason||""))})' "$1"; }
+job_question() { api -s $B/state | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]).interrupt||{};console.log((i.scope||"")+" "+(i.reason||""))})' "$1"; }
 
 # state|handled|pauseRequested|interrupt kind|connector|clarification subject. Handled emails come from
 # the connectors' state: jobs have no progress of their own.
 st() {
   local job n
-  job=$(curl -s $B/state | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]);const i=j.interrupt||{};console.log([j.state,j.pauseRequested,i.kind||"",i.connector||"",(i.scope||"").split(":")[0]].join("|"))})' "$1")
+  job=$(api -s $B/state | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]);const i=j.interrupt||{};console.log([j.state,j.pauseRequested,i.kind||"",i.connector||"",(i.scope||"").split(":")[0]].join("|"))})' "$1")
   n=$(handled)
   IFS='|' read -r state preq kind conn scope <<< "$job"
   echo "$state|$n|$preq|$kind|$conn|$scope"
@@ -29,20 +29,20 @@ st() {
 # The job's how-to, as the chat would pass it. Asking with the email's id as the subject lets the
 # script answer the right question.
 INSTRUCTIONS='Call next_email for one email at a time. If requiresUserDecision is true, call ask_clarification with subject set to the email id and subject, and follow the answer. Otherwise archive newsletters, promotions and notifications, and keep the rest. Record each decision with process_email. When next_email says done, call complete_job with a one-line summary.'
-J=$(node -e 'console.log(JSON.stringify({prompt:"Triage my inbox: archive newsletters, promotions and notifications; keep anything personal, work-related or needing action.",instructions:process.argv[1]}))' "$INSTRUCTIONS" | curl -s -X POST $B/jobs -H 'content-type: application/json' -d @- | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).jobId))')
+J=$(node -e 'console.log(JSON.stringify({prompt:"Triage my inbox: archive newsletters, promotions and notifications; keep anything personal, work-related or needing action.",instructions:process.argv[1]}))' "$INSTRUCTIONS" | api -s -X POST $B/jobs -H 'content-type: application/json' -d @- | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).jobId))')
 echo "JOB $J"; paused=0; revoked=0; last=""
 for i in $(seq 1 480); do
   s=$(st $J); [ "$s" != "$last" ] && echo "$(date +%T) $s" && last="$s"
   IFS='|' read state n preq kind conn scope <<< "$s"
-  if [ "$state" = Running ] && [ $paused = 0 ] && [ "$n" -ge $PAUSE_AT ]; then echo ">> pause"; curl -s -X POST $B/jobs/$J/pause >/dev/null; paused=1; fi
-  if [ "$state" = Running ] && [ $revoked = 0 ] && [ "$n" -ge $REVOKE_AT ]; then echo ">> revoke gmail"; curl -s -X POST $C/gmail/revoke >/dev/null; revoked=1; fi
+  if [ "$state" = Running ] && [ $paused = 0 ] && [ "$n" -ge $PAUSE_AT ]; then echo ">> pause"; api -s -X POST $B/jobs/$J/pause >/dev/null; paused=1; fi
+  if [ "$state" = Running ] && [ $revoked = 0 ] && [ "$n" -ge $REVOKE_AT ]; then echo ">> revoke gmail"; api -s -X POST $C/gmail/revoke >/dev/null; revoked=1; fi
   if [ "$state" = Paused ]; then
     case "$kind" in
-      paused) echo ">> resume after pause"; curl -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d '{}' >/dev/null;;
+      paused) echo ">> resume after pause"; api -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d '{}' >/dev/null;;
       clarification) q=$(job_question $J)
         if echo "$q" | grep -qiE 'msg-017|invoice overdue|unknown-sender'; then a="Archive it, looks like phishing."; else a="Keep it, that is my contractor."; fi
-        echo ">> answer $scope: $a"; curl -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d "{\"answer\":\"$a\"}" >/dev/null;;
-      permission) echo ">> grant $conn + resume"; curl -s -X POST $C/$conn/grant >/dev/null; curl -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d '{}' >/dev/null;;
+        echo ">> answer $scope: $a"; api -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d "{\"answer\":\"$a\"}" >/dev/null;;
+      permission) echo ">> grant $conn + resume"; api -s -X POST $C/$conn/grant >/dev/null; api -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d '{}' >/dev/null;;
     esac
   fi
   case "$state" in Completed|Failed) break;; esac
@@ -50,7 +50,7 @@ for i in $(seq 1 480); do
 done
 
 # Checks: the job and its interrupts from the Job Executor, the inbox from the connectors.
-{ curl -s $B/state; echo; curl -s $C/state; } | node -e '
+{ api -s $B/state; echo; api -s $C/state; } | node -e '
   const [jobsState, inbox] = require("fs").readFileSync(0, "utf8").trim().split("\n").map(JSON.parse);
   const j = jobsState.jobs.find(y => y.id === process.argv[1]);
   const interrupts = j.events.filter(e => e.type === "interrupt").map(e => e.message);

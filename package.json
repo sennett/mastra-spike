@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "mastra dev --dir src/interface-multi-chat",
     "build": "mastra build --dir src/interface-multi-chat",
+    "token": "node --env-file-if-exists=.env scripts/mint-token.ts",
     "start": "mastra start",
     "test": "vitest run",
     "test:watch": "vitest",
