@@ -2,7 +2,7 @@
 # Runs the integration scripts against a running dev server (http://localhost:4111).
 #
 #   bash integration-tests/run.sh                      # all scripts, in order
-#   bash integration-tests/run.sh --quick              # the chat-driven ones only (skips drive-job.sh)
+#   bash integration-tests/run.sh --quick              # auth-test.sh and the chat-driven ones (skips drive-job.sh, restart-test.sh)
 #   bash integration-tests/run.sh overlap-test.sh      # just the named ones
 #
 # The scripts call the real models (Groq) and use the free-tier token budget. Each sets up the

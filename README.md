@@ -10,13 +10,13 @@ This starter provides you with a general-purpose Mastra agent that can research 
 - Approval gates for file changes, deletions, and shell commands
 - Conversation memory, generated thread titles, and task tracking
 - Built-in web search and direct web page fetching
-- Recurring schedules that persist across restarts
+- Every route behind a signed bearer token (JWT); each request acts for the tenant in its token
 - Postgres storage (docker compose) for every domain's data, Mastra's memory, run checkpoints and traces
 - A bundled Mastra skill that helps coding agents use current Mastra APIs
 
 ## Get started
 
-Set your `GROQ_API_KEY` in `.env` or in your environment, then start Postgres, create the app schemas, and run:
+Copy `.env.example` to `.env` and set `GROQ_API_KEY` and `AUTH_JWT_SECRET` (the example says how to generate one). Then start Postgres, create the app schemas, and run:
 
 ```shell
 npm run db:up        # local Postgres in docker compose
@@ -24,15 +24,16 @@ npm run db:migrate   # dbmate migrations for each domain's own schema
 npm run dev
 ```
 
-Open [http://localhost:4111](http://localhost:4111) in your browser to access [Mastra Studio](https://mastra.ai/docs/studio/overview).
+Every route needs a bearer token, and acts for the tenant the token names (its `sub`: a tenant is one person). Mint one locally:
 
-Select **Agent** in Mastra Studio and try one of these prompts:
+```shell
+npm run token                 # for demo-tenant, the data the app used before auth
+npm run token -- alice        # for the tenant "alice"
+```
 
-- `Get the weather forecast for Austin this weekend.`
-- `Create a landing page for a Japanese sakura festival.`
-- `Check the SPCX stock price now, then check it every minute.`
+It prints the token and ready-made links: the jobs page (`/jobs-ui#token=…`), the connectors page (`/connectors-ui#token=…`), and [Mastra Studio](https://mastra.ai/docs/studio/overview) (`/?auth_header=Bearer%20…`). The pages read the token from the URL fragment, which never reaches the server. For other calls, send `Authorization: Bearer <token>`.
 
-The agent asks for approval before it changes files or runs commands. When it creates a schedule, it returns an ID that you can use to pause the schedule.
+Open Studio with that link, select **Agent** and try `Triage my inbox: archive newsletters and promotions, keep the rest.`
 
 ## Tests
 
@@ -58,16 +59,15 @@ Everything is stored in one local Postgres database (`npm run db:up`), with a sc
 
 Jobs, and the chat and job agents' runs, survive server restarts: runs are durable, and the Job Executor recovers its jobs on startup.
 
-Recurring schedules continue to use model tokens until you pause them. Ask the agent to pause a schedule with the ID returned by `start_schedule`.
-
 ## Making it yours
 
-The code is split into two domains, each with its own Mastra instance (see `AGENTS.md`):
+The code is split into domains; the chat and the Job Executor each have their own Mastra instance (see `AGENTS.md`):
 
 - `src/interface-multi-chat/`: the chat agent (`agents/chat-agent.ts`), its tools, and its Mastra instance and storage (`index.ts`, the server entry).
 - `src/job-executor/`: the Job Executor, its agents and storage (`mastra.ts`), the jobs page and routes (`http/`), and its public interface (`index.ts`).
 
 - `src/connectors/`: the simulated Gmail and Drive, their tools and the connectors page (`/connectors-ui`).
+- `src/auth/`: bearer tokens (verified in one place, `token.ts`) and where a request's tenant lives (`tenantIdFrom`).
 
 ## Learn more
 
