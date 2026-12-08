@@ -24,10 +24,15 @@ expect_question
 SECOND=$(newest_job); expect_state "$SECOND" Paused
 
 echo "== 2b. another tenant tries to answer the question"
+# Twice: with this tenant's thread (refused by Mastra's thread check), and without a thread, so the
+# request reaches the check that the run itself belongs to the token's tenant.
 OTHER=$(token_for "$TENANT-other")
-body=$(node -e 'console.log(JSON.stringify({runId:process.argv[1],resumeData:{choice:"run-both"},memory:{thread:process.argv[2]}}))' "$RUN_ID" "$THREAD")
-got=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/resume-stream" -H "Authorization: Bearer $OTHER" -H 'Content-Type: application/json' -d "$body")
-if [ "$got" = 403 ]; then pass "another tenant's resume of this run: 403"; else fail "another tenant's resume of this run: expected 403, got $got"; fi
+resume_as_other() { # resume_as_other DESCRIPTION BODY
+  local got; got=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/resume-stream" -H "Authorization: Bearer $OTHER" -H 'Content-Type: application/json' -d "$2")
+  if [ "$got" = 403 ]; then pass "another tenant's resume $1: 403"; else fail "another tenant's resume $1: expected 403, got $got"; fi
+}
+resume_as_other "with this thread" "$(node -e 'console.log(JSON.stringify({runId:process.argv[1],resumeData:{choice:"run-both"},memory:{thread:process.argv[2]}}))' "$RUN_ID" "$THREAD")"
+resume_as_other "without a thread" "$(node -e 'console.log(JSON.stringify({runId:process.argv[1],resumeData:{choice:"run-both"}}))' "$RUN_ID")"
 expect_state "$SECOND" Paused
 
 echo "== 3. the user says don't start it"
