@@ -97,12 +97,15 @@ Check each area. For each finding, note the file, the line, what's wrong, a conc
 ### Tenant isolation
 - Every query is scoped by `tenant_id`, including the child tables (runs, events, ledgers). An optional tenant filter counts as unscoped. A legitimate cross-tenant query (e.g. startup recovery) is a separate, named method.
 - Public interface functions take `(tenantId, id)`, not just an id that a model or a URL supplies.
-- Later, when the app is multi-tenant: every route requires a valid claim that gives the tenant ID.
+- **Every endpoint is accounted for.** List every route the server exposes, not just the ones in the diff: the custom routes, plus Mastra's built-in `/api/*` families (`node_modules/@mastra/server/dist`) and any other framework routes, which go live without appearing in the diff. For each one, check two things:
+  - **Auth:** it needs a valid token, or it's a public page with no data (`requiresAuth: false`).
+  - **Tenant scope:** its handler reads the tenant from the verified token, never from the request body, query or path. For a Mastra built-in, check that its handler reads `MASTRA_RESOURCE_ID_KEY`. A built-in route that doesn't is refused to tenant tokens, preferably through an allow-list in the auth provider, so a route Mastra adds later is closed by default.
+- **Every new route has two tests.** One sends a request without a token and expects 401 (a test that loops over every route a domain's route factory returns covers new routes automatically). The other creates data as one tenant and shows a second tenant can't read or change it, for each operation, not a sample.
 
 ## 4. Rank
 
 Order the findings most severe first:
-1. **Must fix:** data loss, duplicate side effects, races that overwrite state, failing happy-path integration tests.
+1. **Must fix:** data loss, duplicate side effects, races that overwrite state, failing happy-path integration tests, an endpoint that isn't tenant-scoped (one tenant can read or change another's data).
 2. Tenant isolation.
 3. Database performance.
 4. Correctness and test gaps.
