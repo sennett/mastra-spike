@@ -6,6 +6,7 @@
 //   1. A domain may use another domain only through its public interface, src/<domain>/index.ts.
 //   2. Domains may not depend on each other in both directions (no cycle between domains).
 //   3. No import cycle between files, including files inside the same domain.
+//   1a. A domain's test interface, src/<domain>/testing.ts, may be imported only by test files.
 //   4. App-level persistence stays in src/<domain>/persistence/: only files there may use Kysely or pg,
 //      and the rest of the domain uses it only through src/<domain>/persistence/index.ts.
 // Type-only imports count (tsPreCompilationDeps), and test files are checked like any other file.
@@ -18,7 +19,14 @@ module.exports = {
       severity: 'error',
       comment: "Import another domain only through its public interface (src/<domain>/index.ts), never its internals.",
       from: { path: '^src/([^/]+)/', pathNot: '^src/[^/]+/persistence/' },
-      to: { path: '^src/[^/]+/', pathNot: ['^src/$1/', '^src/[^/]+/index\\.ts$'] },
+      to: { path: '^src/[^/]+/', pathNot: ['^src/$1/', '^src/[^/]+/index\\.ts$', '^src/[^/]+/testing\\.ts$'] },
+    },
+    {
+      name: 'testing-interface-only-from-tests',
+      severity: 'error',
+      comment: "A domain's test interface (src/<domain>/testing.ts) is for test files only, so the server never bundles it.",
+      from: { path: '^src/', pathNot: ['\\.test\\.ts$', '^src/[^/]+/testing\\.ts$'] },
+      to: { path: '^src/[^/]+/testing\\.ts$' },
     },
     {
       name: 'only-public-interface-from-persistence',
