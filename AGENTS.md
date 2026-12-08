@@ -49,7 +49,7 @@ Every request acts for one tenant, taken from its bearer token. A tenant is one 
   - New custom routes are protected by default. Only static pages with no data may set `requiresAuth: false`; they read the token from their URL fragment (`PAGE_AUTH_SCRIPT` from `src/auth`).
   - Each domain's `http/routes.test.ts` checks every route its factory returns refuses a request without a token, so a new route is covered automatically.
 - **Tokens are verified only in `src/auth/token.ts`.** HS256, signed with `AUTH_JWT_SECRET`, from our issuer, with `exp` and `sub`. Its tests cover every way a token can be wrong. Mint one locally with `npm run token -- <user>`.
-- **Read the tenant with `tenantIdFrom(requestContext)`, never from a request body or a plain request-context key.** Clients can set plain keys (e.g. `tenantId`) through a request body. The tenant lives in the reserved resource-id key, which only the server's auth can set, and which durable runs keep across recovery.
+- **The tenant is Mastra's resource ID** (the owner of memory threads), so Mastra's own thread and run checks keep tenants apart. Read it with `tenantIdFrom()`; nothing else touches the key. Never read the tenant from a request body, query or path.
   - Route handlers: `tenantIdFrom(c.get('requestContext'))`. Tools: `tenantIdFrom(ctx.requestContext)`.
   - A run started without a request (a job's run) gets the tenant with `tenantContextEntries(tenantId)`.
 - **Below the HTTP edge, pass `tenantId` explicitly.** Domain interfaces and stores take it as their first argument, and every table is keyed by `tenant_id`.
