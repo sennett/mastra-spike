@@ -95,6 +95,7 @@ Check each area. For each finding, note the file, the line, what's wrong, a conc
 - **Eventual consistency must be guaranteed:** for every crash point between two writes, recovery must bring the data to the right state. Data that only exists in log text, or that is lost if the process dies between writes, fails this.
 
 ### Tenant isolation
+- **The tenant is Mastra's resource ID** (the owner of memory threads), so Mastra's own thread and run checks keep tenants apart. Code reads it with `tenantIdFrom()` and nothing else touches the key: flag any other read or write of `MASTRA_RESOURCE_ID_KEY`, or a tenant taken from anywhere else.
 - Every query is scoped by `tenant_id`, including the child tables (runs, events, ledgers). An optional tenant filter counts as unscoped. A legitimate cross-tenant query (e.g. startup recovery) is a separate, named method.
 - Public interface functions take `(tenantId, id)`, not just an id that a model or a URL supplies.
 - **Every endpoint is accounted for.** List every route the server exposes, not just the ones in the diff: the custom routes, plus Mastra's built-in `/api/*` families (`node_modules/@mastra/server/dist`) and any other framework routes, which go live without appearing in the diff. For each one, check two things:

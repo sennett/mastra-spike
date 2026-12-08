@@ -1,5 +1,6 @@
 // Quick-and-dirty jobs page. Polls /jobs-executor/state and renders jobs, their runs, events and
 // interrupts. Generic: nothing here knows what a job does.
+import { PAGE_AUTH_SCRIPT } from '../../auth';
 
 export const JOBS_UI_HTML = /* html */ `<!doctype html>
 <html lang="en">
@@ -62,6 +63,7 @@ export const JOBS_UI_HTML = /* html */ `<!doctype html>
   </div>
 </main>
 <script>
+${PAGE_AUTH_SCRIPT}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const time = (iso) => iso ? new Date(iso).toLocaleTimeString() : '';
@@ -69,7 +71,7 @@ const drafts = {};
 let last = '';
 
 async function post(path, body) {
-  const r = await fetch(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) });
+  const r = await api(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) alert(j.error || r.statusText);
   refresh();
@@ -125,7 +127,7 @@ function render(s) {
 
 async function refresh() {
   try {
-    const s = await (await fetch('/jobs-executor/state')).json();
+    const s = await (await api('/jobs-executor/state')).json();
     const key = JSON.stringify(s);
     if (key === last) return;
     const focused = document.activeElement && document.activeElement.id;

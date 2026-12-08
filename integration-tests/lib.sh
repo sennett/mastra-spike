@@ -4,10 +4,15 @@
 # suspended tool call, e.g. create_job asking about an overlapping job). A turn with neither is a
 # failure, and the script only answers a question the agent actually asked.
 
+. "$(dirname "${BASH_SOURCE[0]}")/auth.sh"
 API=localhost:4111/api/agents/agent
 B=localhost:4111/jobs-executor
 C=localhost:4111/connectors
 THREAD="${THREAD:-it-$(basename "$0" .sh)-$(date +%s)}"
+# This script's tenant and its token (see auth.sh). api: curl with the token.
+TENANT="${TENANT:-$(tenant_for "$0")}"
+TOKEN=$(token_for "$TENANT") || { echo "could not mint a token for $TENANT" >&2; exit 1; }
+api() { curl -H "Authorization: Bearer $TOKEN" "$@"; }
 FAILURES=0
 LAST=$(mktemp)            # JSON summary of the last turn
 RUN_ID=""                 # set when the agent is waiting on a question
@@ -20,8 +25,8 @@ fail() { echo "   FAIL: $*"; FAILURES=$((FAILURES + 1)); }
 # Each script passes the smallest inbox and shortest sleep that still prove its point.
 setup_inbox() {
   local out
-  out=$(curl -s -X POST "$C/reset" -H 'content-type: application/json' -d "{\"emails\":$1,\"latencyMs\":$2}")
-  curl -s -X POST "$C/drive/grant" >/dev/null
+  out=$(api -s -X POST "$C/reset" -H 'content-type: application/json' -d "{\"emails\":$1,\"latencyMs\":$2}")
+  api -s -X POST "$C/drive/grant" >/dev/null
   echo "   setup: inbox $1, tool sleep $2 ms -> $out"
 }
 pass() { echo "   ok: $*"; }
@@ -84,8 +89,8 @@ report_turn() {
 chat() {
   echo "   user: $1"
   local body
-  body=$(node -e 'console.log(JSON.stringify({messages:[{role:"user",content:process.argv[1]}],memory:{thread:process.argv[2],resource:"smoke-test"}}))' "$1" "$THREAD")
-  curl -s -X POST "$API/generate" -H 'Content-Type: application/json' -d "$body" | summarise
+  body=$(node -e 'console.log(JSON.stringify({messages:[{role:"user",content:process.argv[1]}],memory:{thread:process.argv[2]}}))' "$1" "$THREAD")
+  api -s -X POST "$API/generate" -H 'Content-Type: application/json' -d "$body" | summarise
   report_turn
 }
 
@@ -99,8 +104,8 @@ answer() {
   echo "   user answers: $1"
   if [ -z "$RUN_ID" ]; then fail "no question is waiting, so there is nothing to answer"; return; fi
   local body
-  body=$(node -e 'console.log(JSON.stringify({runId:process.argv[1],resumeData:{choice:process.argv[2]},memory:{thread:process.argv[3],resource:"smoke-test"}}))' "$RUN_ID" "$1" "$THREAD")
-  curl -s -N -X POST "$API/resume-stream" -H 'Content-Type: application/json' -d "$body" | summarise
+  body=$(node -e 'console.log(JSON.stringify({runId:process.argv[1],resumeData:{choice:process.argv[2]},memory:{thread:process.argv[3]}}))' "$RUN_ID" "$1" "$THREAD")
+  api -s -N -X POST "$API/resume-stream" -H 'Content-Type: application/json' -d "$body" | summarise
   report_turn
 }
 
@@ -110,7 +115,7 @@ expect_tool() {
 }
 
 # job_state ID: prints the job's state.
-job_state() { curl -s "$B/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]);console.log(j?j.state:"missing")})' "$1"; }
+job_state() { api -s "$B/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs.find(x=>x.id===process.argv[1]);console.log(j?j.state:"missing")})' "$1"; }
 
 # expect_state ID STATE
 expect_state() {
@@ -120,10 +125,10 @@ expect_state() {
 
 # handled: how many emails have been handled (archived, or kept in the Drive digest). Jobs have no
 # progress of their own; the connectors' state is what the work actually changed.
-handled() { curl -s "$C/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).emails.filter(e=>e.archived||e.kept).length))'; }
+handled() { api -s "$C/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).emails.filter(e=>e.archived||e.kept).length))'; }
 
 # newest_job: id of the most recently created job.
-newest_job() { curl -s "$B/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).jobs[0]?.id??""))'; }
+newest_job() { api -s "$B/state" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).jobs[0]?.id??""))'; }
 
 # finish: prints the result and exits non-zero if anything failed.
 finish() {

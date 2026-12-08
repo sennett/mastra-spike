@@ -1,5 +1,6 @@
 // Quick-and-dirty page for the simulated connectors: OAuth tokens, the fake inbox and the Drive
 // digest. Polls /connectors/state.
+import { PAGE_AUTH_SCRIPT } from '../../auth';
 
 export const CONNECTORS_UI_HTML = /* html */ `<!doctype html>
 <html lang="en">
@@ -42,10 +43,11 @@ export const CONNECTORS_UI_HTML = /* html */ `<!doctype html>
   </div>
 </main>
 <script>
+${PAGE_AUTH_SCRIPT}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function post(path, body) {
-  const r = await fetch(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) });
+  const r = await api(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) });
   if (!r.ok) alert((await r.json().catch(() => ({}))).error || r.statusText);
   refresh();
 }
@@ -58,7 +60,7 @@ function render(s) {
   $('inbox').innerHTML = s.emails.length + ' emails · ' + archived + ' archived · ' + kept + ' kept · ' + (s.emails.length - archived - kept) + ' to do · each tool call sleeps ' + (s.toolLatencyMs / 1000) + 's';
   $('digest').innerHTML = s.digest.length ? '<ul>' + s.digest.map((l) => '<li>' + esc(l) + '</li>').join('') + '</ul>' : '<span class="muted">Empty.</span>';
 }
-async function refresh() { try { render(await (await fetch('/connectors/state')).json()); } catch (e) { console.error(e); } }
+async function refresh() { try { render(await (await api('/connectors/state')).json()); } catch (e) { console.error(e); } }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-c]'); if (b) return post('/connectors/' + b.dataset.c + '/' + b.dataset.act);
 });

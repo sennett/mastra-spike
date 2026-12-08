@@ -24,17 +24,35 @@ Each top-level folder under `src/` is a domain. `index.ts` is its **public inter
   - `mastra.ts` is its composition root: the job store, the executor, one durable job agent, its tools, and its own Mastra instance.
   - `http/` holds the jobs page and the `/jobs-executor/*` routes.
 - `src/connectors/`: the simulated external services (Gmail, Google Drive), their tokens, their agent tools, and the connectors page and `/connectors/*` routes.
+- `src/auth/`: bearer tokens and tenants. It holds the server's auth provider and the one place a token is verified (`token.ts`), says where a request's or run's tenant lives (`tenantIdFrom`), and gives the public pages their token handling (`ui.ts`).
+- `src/shared/`: infrastructure any domain may use (the database URL). It's not a domain and owns no data.
 
-Dependencies today: chat → job-executor → connectors, and chat → connectors (to mount its routes). Register an agent (and its workflows and scorers) in the Mastra instance of the domain that runs it. Its tools may come from other domains' interfaces: the job agent, registered in the Job Executor's instance, uses the connectors' tools. For now everything runs in one process (the chat server); later the domains become separate services talking over HTTP.
+Dependencies today: chat → job-executor → connectors, chat → connectors (to mount its routes), and every domain → auth. Register an agent (and its workflows and scorers) in the Mastra instance of the domain that runs it. Its tools may come from other domains' interfaces: the job agent, registered in the Job Executor's instance, uses the connectors' tools. For now everything runs in one process (the chat server); later the domains become separate services talking over HTTP.
 
 Dependency rules, checked statically by `npm run lint:deps` (dependency-cruiser, `.dependency-cruiser.cjs`):
 
-- A domain may use another domain only through its public interface, `src/<domain>/index.ts`.
+- A domain may use another domain only through its public interface, `src/<domain>/index.ts`. Test files may also use its test interface, `src/<domain>/testing.ts`, if it has one.
 - Domains may not depend on each other in both directions.
 - No import cycles between files, including inside a domain. Type-only imports count.
 
 The server bundler drops side-effect-only imports (`import './x'`), so initialise things through explicit, used references. See `jobExecutor.attach(...)` in `src/job-executor/index.ts`.
 Use the `dev` and `build` scripts in `package.json`, not `mastra dev` or `mastra build` directly.
+
+## Auth and tenants
+
+Every request acts for one tenant, taken from its bearer token. A tenant is one person: the token's `sub`.
+
+- **Every route is behind auth.** The chat server sets `server.auth` to `src/auth`'s provider, so Mastra checks the token before every built-in (`/api/*`) and custom route, and answers 401 if it's missing or invalid.
+  - **The one open route with an effect: `POST /__restart-active-workflow-runs`, on the dev server only.** Mastra mounts it outside `/api` under `mastra dev`. It restarts every tenant's active workflow runs and recovers their interrupted chat turns. The `mastra dev` CLI calls it without a token after each start, and that call is what recovers chat turns, so it can't be protected. Everything else open is a shell or metadata (Studio, `/health`, `/swagger-ui`, OAuth metadata). `provider.test.ts` pins this list.
+  - **Tenant tokens reach only the tenant-scoped built-in routes** (`TENANT_API_ROUTES` in `src/auth/provider.ts`): `/api/memory`, and reading and running agents (list, get, `generate`, `stream`, `resume-stream`). Every other built-in route answers 403. Some don't keep tenants apart: `/api/observability` (traces) and `/api/logs` would show every tenant's data. Others change what every tenant shares: `/api/agents/:id/model` swaps the agent's model for everyone. So Studio's traces, logs, workflows and agent-settings pages don't work with a tenant token. Opening a route to tenants needs a check that its handler reads the resource id and changes nothing shared.
+  - If the server sets `apiPrefix`, pass it to `tenantAuthFromEnv({ apiPrefix })`. Mastra on its own protects only `/api/*`, so the provider protects the real prefix.
+  - New custom routes are protected by default. Only static pages with no data may set `requiresAuth: false`; they read the token from their URL fragment (`PAGE_AUTH_SCRIPT` from `src/auth`).
+  - Each domain's `http/routes.test.ts` checks every route its factory returns refuses a request without a token, so a new route is covered automatically.
+- **Tokens are verified only in `src/auth/token.ts`.** HS256, signed with `AUTH_JWT_SECRET`, from our issuer, with `exp` and `sub`. Its tests cover every way a token can be wrong. Mint one locally with `npm run token -- <user>`.
+- **The tenant is Mastra's resource ID** (the owner of memory threads), so Mastra's own thread and run checks keep tenants apart. Read it with `tenantIdFrom()`; nothing else touches the key. Never read the tenant from a request body, query or path.
+  - Route handlers: `tenantIdFrom(c.get('requestContext'))`. Tools: `tenantIdFrom(ctx.requestContext)`.
+  - A run started without a request (a job's run) gets the tenant with `tenantContextEntries(tenantId)`.
+- **Below the HTTP edge, pass `tenantId` explicitly.** Domain interfaces and stores take it as their first argument, and every table is keyed by `tenant_id`.
 
 ## Data: Postgres, one schema per concern
 
@@ -80,6 +98,7 @@ Run `nvm use` first (`.nvmrc` pins Node 24).
   - These call the real Groq models and use the free-tier token budget; the job agent's model allows 200k tokens a day. Don't run them on every edit.
   - See `integration-tests/README.md`.
 - **Integration script setup:** use the smallest inbox and shortest tool sleep that still prove the script's point, and say why in a comment at the top of the script.
+- **Integration script tenants:** each script acts as its own tenant, `it-<script>`, and calls the server through `api` (curl with that tenant's token, from `lib.sh`). The dev server and the scripts both read `AUTH_JWT_SECRET` from `.env`.
 
 Where tests go:
 
@@ -87,4 +106,6 @@ Where tests go:
 - **`src/job-executor/tools.test.ts`:** the executor's own tools and the job gate.
 - **Store contract suites (`src/<domain>/persistence/*.contract.ts`):** run against the in-memory store (`in-memory.test.ts`, `ledger.test.ts`) and the Postgres one (`postgres.db.test.ts`, `ledger.db.test.ts`), so the two can't drift apart. Add new store behaviour to the contract, not to one implementation's tests.
 - **`src/connectors/*.test.ts`:** the simulated services and their tools.
+- **`src/auth/*.test.ts`:** token verification (every way a token can be wrong) and the provider on a real Mastra server.
+- **`src/<domain>/http/routes.test.ts`:** the domain's routes on a real Mastra server behind the auth provider: every route refuses a request without a token, and each request acts for its token's tenant. Use `src/auth/testing.ts` (`authedTestServer`, `expectEveryRouteNeedsAToken`): a domain's `testing.ts` is a test-only interface that only test files may import.
 - **`src/interface-multi-chat/tools/job-tools.test.ts`:** the chat's job tools against the Job Executor's interface, mocked with `vi.mock('../../job-executor')`, and the ledger. Tests follow the same dependency rules as the code.

@@ -14,8 +14,9 @@ export { connectorToolAccess, INBOX_TRIAGE_INSTRUCTIONS } from './tools';
 
 const store = pgConnectorsStore(createConnectorsDb());
 
-// Tools for agents. Each run must carry `tenantId` in its request context.
+// Tools for agents. Each run must carry its tenant in its request context (see src/auth: tenantIdFrom).
 export const connectorTools = createConnectorTools(store);
 
-// The connectors page and /connectors/* routes for one tenant, for whichever server hosts them.
-export const createConnectorRoutes = (tenantId: string) => routesFor(store, tenantId);
+// The connectors page and /connectors/* routes, for whichever server hosts them. Each request acts
+// for the tenant in its bearer token, so the server must use src/auth's provider as its server.auth.
+export const createConnectorRoutes = () => routesFor(store);

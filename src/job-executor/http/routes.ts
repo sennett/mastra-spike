@@ -2,6 +2,7 @@
 // what a job does. Custom routes can't live under /api (reserved for Mastra), so they sit under
 // /jobs-executor.
 import { registerApiRoute } from '@mastra/core/server';
+import { tenantIdFrom } from '../../auth';
 import { OVERLAP_CHOICES, type JobExecutor, type OverlapChoice } from '../executor';
 import { ACTIVE_STATES, FINAL_STATES } from '../persistence';
 import { JOBS_UI_HTML } from './ui';
@@ -9,7 +10,10 @@ import { JOBS_UI_HTML } from './ui';
 // How many finished jobs the jobs page shows; older ones are paged through /jobs-executor/jobs.
 const RECENT_FINISHED = 10;
 
-export function createJobRoutes(executor: JobExecutor, tenantId: string) {
+// The tenant of the request: set by the server's auth from the bearer token. See src/auth.
+const tenantOf = (c: any) => tenantIdFrom(c.get('requestContext'));
+
+export function createJobRoutes(executor: JobExecutor) {
   const run = async (c: any, fn: () => Promise<unknown>) => {
     try {
       return c.json({ ok: true, ...((await fn()) as object) });
@@ -19,8 +23,11 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
   };
 
   return [
+    // The page itself is public: it holds no data. It reads the token from its URL fragment
+    // (/jobs-ui#token=…) and sends it with every call, and those calls are all behind auth.
     registerApiRoute('/jobs-ui', {
       method: 'GET',
+      requiresAuth: false,
       handler: async (c) => c.html(JOBS_UI_HTML),
     }),
 
@@ -29,6 +36,7 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
     registerApiRoute('/jobs-executor/state', {
       method: 'GET',
       handler: async (c) => {
+        const tenantId = tenantOf(c);
         const [active, finished] = await Promise.all([
           executor.listJobs(tenantId, { states: ACTIVE_STATES, limit: 100 }),
           executor.listJobs(tenantId, { states: FINAL_STATES, limit: RECENT_FINISHED }),
@@ -47,14 +55,14 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
         const beforeCreatedAt = c.req.query('beforeCreatedAt');
         const beforeId = c.req.query('beforeId');
         const before = beforeCreatedAt && beforeId ? { createdAt: beforeCreatedAt, id: beforeId } : undefined;
-        return c.json({ jobs: await executor.listJobs(tenantId, { limit, before }) });
+        return c.json({ jobs: await executor.listJobs(tenantOf(c), { limit, before }) });
       },
     }),
 
     registerApiRoute('/jobs-executor/jobs/:id', {
       method: 'GET',
       handler: async (c) => {
-        const job = await executor.getJob(tenantId, c.req.param('id'));
+        const job = await executor.getJob(tenantOf(c), c.req.param('id'));
         return job ? c.json(job) : c.json({ error: 'No such job' }, 404);
       },
     }),
@@ -67,6 +75,7 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
           .json<{ prompt?: string; instructions?: string }>()
           .catch(() => ({}) as { prompt?: string; instructions?: string });
         if (!prompt) return c.json({ error: 'prompt is required' }, 400);
+        const tenantId = tenantOf(c);
         const jobId = await executor.createJob({ prompt, tenantId, instructions });
         return c.json({ jobId, interrupt: (await executor.getJob(tenantId, jobId))?.interrupt ?? null });
       },
@@ -74,12 +83,12 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
 
     registerApiRoute('/jobs-executor/jobs/:id/pause', {
       method: 'POST',
-      handler: async (c) => run(c, () => executor.pauseJob(tenantId, c.req.param('id'))),
+      handler: async (c) => run(c, () => executor.pauseJob(tenantOf(c), c.req.param('id'))),
     }),
 
     registerApiRoute('/jobs-executor/jobs/:id/cancel', {
       method: 'POST',
-      handler: async (c) => run(c, () => executor.cancelJob(tenantId, c.req.param('id'), 'Cancelled from the jobs page')),
+      handler: async (c) => run(c, () => executor.cancelJob(tenantOf(c), c.req.param('id'), 'Cancelled from the jobs page')),
     }),
 
     registerApiRoute('/jobs-executor/jobs/:id/resolve-overlap', {
@@ -87,7 +96,7 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
       handler: async (c) => {
         const { choice } = await c.req.json<{ choice?: OverlapChoice }>().catch(() => ({}) as { choice?: OverlapChoice });
         if (!choice || !OVERLAP_CHOICES.includes(choice)) return c.json({ error: `choice must be one of: ${OVERLAP_CHOICES.join(', ')}` }, 400);
-        return run(c, () => executor.resolveOverlap(tenantId, c.req.param('id'), choice));
+        return run(c, () => executor.resolveOverlap(tenantOf(c), c.req.param('id'), choice));
       },
     }),
 
@@ -95,7 +104,7 @@ export function createJobRoutes(executor: JobExecutor, tenantId: string) {
       method: 'POST',
       handler: async (c) => {
         const body = await c.req.json<{ answer?: string }>().catch(() => ({}) as { answer?: string });
-        return run(c, () => executor.resumeJob(tenantId, c.req.param('id'), body.answer));
+        return run(c, () => executor.resumeJob(tenantOf(c), c.req.param('id'), body.answer));
       },
     }),
   ];

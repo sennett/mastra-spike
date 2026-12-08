@@ -28,7 +28,7 @@ expect_tool pause_job
 waitfor '[ "$(job_state $J)" = Paused ]' && pass "$J paused"
 
 echo "== 3. resume it via the API"
-curl -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d '{}' >/dev/null
+api -s -X POST $B/jobs/$J/resume -H 'content-type: application/json' -d '{}' >/dev/null
 waitfor '[ "$(processed $J)" -ge 2 ]' && pass "$J carried on after resume"
 
 echo "== 4. cancel it"
