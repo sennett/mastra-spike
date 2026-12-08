@@ -2,9 +2,11 @@
 // custom one. Every way a token can be wrong is covered in token.test.ts.
 import { RequestContext } from '@mastra/core/request-context';
 import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
 import { registerApiRoute } from '@mastra/core/server';
+import { createHonoServer } from '@mastra/deployer/server';
 import { describe, expect, it } from 'vitest';
-import { tenantMayUse } from './provider';
+import { TenantJwtAuth, tenantMayUse } from './provider';
 import { tenantContextEntries, tenantIdFrom } from './tenant';
 import { authedTestServer } from './testing';
 import { signTenantToken } from './token';
@@ -69,6 +71,33 @@ describe('TenantJwtAuth on the Mastra server', () => {
     expect((await call('GET', '/v1/logs', { tenant: 'tenant-a' })).status).toBe(403);
     expect((await call('GET', '/v1/agents', { tenant: 'tenant-a' })).status).toBe(200);
     expect((await call('GET', '/whoami', { tenant: 'tenant-a' })).status).toBe(200);
+  });
+});
+
+describe('routes that answer without a token', () => {
+  // Every route Mastra's dev server mounts outside the API prefix, called without a token. All but
+  // one are shells or metadata with no data. The exception, POST /__restart-active-workflow-runs,
+  // is the dev server's own: `mastra dev` calls it without a token after each start to recover
+  // interrupted runs, so it must stay open (see AGENTS.md). A new open route fails this test.
+  it('are only the known shells, metadata and the dev restart route', async () => {
+    const mastra = new Mastra({ logger: false, server: { auth: new TenantJwtAuth({ secret: 'test-secret-that-is-at-least-32-characters-long' }) } });
+    const app = await createHonoServer(mastra, { tools: {}, isDev: true });
+    const routes = new Set(app.routes.filter((r) => r.method !== 'ALL' && !r.path.startsWith('/api/')).map((r) => `${r.method} ${r.path}`));
+    const open: string[] = [];
+    for (const route of routes) {
+      const [method, path] = route.split(' ');
+      const res = await app.request(path.replace(/:[^/]+/g, 'x').replace(/\*$/, 'anything'), { method });
+      if (res.status !== 401) open.push(route);
+    }
+    expect(open.sort()).toEqual([
+      'GET /*', // Studio's shell
+      'GET /.well-known/oauth-protected-resource',
+      'GET /.well-known/oauth-protected-resource/api/mcp',
+      'GET /api', // Studio's shell
+      'GET /health',
+      'GET /swagger-ui', // the page only; the spec under /api needs a token
+      'POST /__restart-active-workflow-runs', // dev server only: restarts every tenant's active runs
+    ]);
   });
 });
 

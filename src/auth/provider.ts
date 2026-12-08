@@ -16,8 +16,9 @@ import { type TenantPrincipal, type TokenOptions, verifyTenantToken } from './to
 //   tenant shares (its model, its instructions) or isn't checked per tenant, so it's closed.
 // Every other built-in route is closed to tenant tokens (403), because its handlers don't read the
 // resource id: e.g. /observability (traces) and /logs would show every tenant's data. An operator
-// or admin claim can open them later. Custom routes (outside the prefix) read their tenant with
-// tenantIdFrom, so they're all open to a valid token.
+// or admin claim can open them later. Outside the prefix are our custom routes, which read their
+// tenant with tenantIdFrom and are all open to a valid token, and Mastra's few open routes (Studio's
+// shell, /health, and the dev server's restart route: see AGENTS.md).
 const TENANT_API_ROUTES: Array<[method: string, path: RegExp]> = [
   ['*', /^\/memory(\/|$)/],
   ['GET', /^\/agents$/],
