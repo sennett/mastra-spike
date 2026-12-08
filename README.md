@@ -33,7 +33,7 @@ npm run token -- alice        # for the tenant "alice"
 
 It prints the token and ready-made links: the jobs page (`/jobs-ui#token=…`), the connectors page (`/connectors-ui#token=…`), and [Mastra Studio](https://mastra.ai/docs/studio/overview) (`/?auth_header=Bearer%20…`). The pages read the token from the URL fragment, which never reaches the server. For other calls, send `Authorization: Bearer <token>`.
 
-Open Studio with that link, select **Agent** and try `Triage my inbox: archive newsletters and promotions, keep the rest.`
+Open Studio with that link, select **Agent** and try `Triage my inbox: archive newsletters and promotions, keep the rest.` A tenant token reaches only the agent and memory routes, so Studio's traces, logs and workflows pages answer 403: they would show every tenant's data. Read traces from Postgres instead.
 
 ## Tests
 

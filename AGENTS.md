@@ -31,7 +31,7 @@ Dependencies today: chat → job-executor → connectors, chat → connectors (t
 
 Dependency rules, checked statically by `npm run lint:deps` (dependency-cruiser, `.dependency-cruiser.cjs`):
 
-- A domain may use another domain only through its public interface, `src/<domain>/index.ts`.
+- A domain may use another domain only through its public interface, `src/<domain>/index.ts`. Test files may also use its test interface, `src/<domain>/testing.ts`, if it has one.
 - Domains may not depend on each other in both directions.
 - No import cycles between files, including inside a domain. Type-only imports count.
 
@@ -43,6 +43,7 @@ Use the `dev` and `build` scripts in `package.json`, not `mastra dev` or `mastra
 Every request acts for one tenant, taken from its bearer token. A tenant is one person: the token's `sub`.
 
 - **Every route is behind auth.** The chat server sets `server.auth` to `src/auth`'s provider, so Mastra checks the token before every built-in (`/api/*`) and custom route, and answers 401 if it's missing or invalid.
+  - **Tenant tokens reach only the tenant-scoped built-in routes:** `/api/agents` and `/api/memory` (`TENANT_API_FAMILIES` in `src/auth/provider.ts`). Every other `/api/*` family answers 403, because its handlers don't keep tenants apart: e.g. `/api/observability` (traces) and `/api/logs` would show every tenant's data. So Studio's traces, logs and workflows pages don't work with a tenant token. Opening a family to tenants needs a check that its handlers read the resource id.
   - New custom routes are protected by default. Only static pages with no data may set `requiresAuth: false`; they read the token from their URL fragment (`PAGE_AUTH_SCRIPT` from `src/auth`).
   - Each domain's `http/routes.test.ts` checks every route its factory returns refuses a request without a token, so a new route is covered automatically.
 - **Tokens are verified only in `src/auth/token.ts`.** HS256, signed with `AUTH_JWT_SECRET`, from our issuer, with `exp` and `sub`. Its tests cover every way a token can be wrong. Mint one locally with `npm run token -- <user>`.
@@ -104,5 +105,5 @@ Where tests go:
 - **Store contract suites (`src/<domain>/persistence/*.contract.ts`):** run against the in-memory store (`in-memory.test.ts`, `ledger.test.ts`) and the Postgres one (`postgres.db.test.ts`, `ledger.db.test.ts`), so the two can't drift apart. Add new store behaviour to the contract, not to one implementation's tests.
 - **`src/connectors/*.test.ts`:** the simulated services and their tools.
 - **`src/auth/*.test.ts`:** token verification (every way a token can be wrong) and the provider on a real Mastra server.
-- **`src/<domain>/http/routes.test.ts`:** the domain's routes on a real Mastra server behind the auth provider: every route refuses a request without a token, and each request acts for its token's tenant.
+- **`src/<domain>/http/routes.test.ts`:** the domain's routes on a real Mastra server behind the auth provider: every route refuses a request without a token, and each request acts for its token's tenant. Use `src/auth/testing.ts` (`authedTestServer`, `expectEveryRouteNeedsAToken`): a domain's `testing.ts` is a test-only interface that only test files may import.
 - **`src/interface-multi-chat/tools/job-tools.test.ts`:** the chat's job tools against the Job Executor's interface, mocked with `vi.mock('../../job-executor')`, and the ledger. Tests follow the same dependency rules as the code.

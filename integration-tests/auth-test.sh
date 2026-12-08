@@ -1,8 +1,11 @@
 # Every route needs a token, and a token only reaches its own tenant's data, on the running server.
-#   1. without a token (or with a forged one) every kind of route answers 401; the pages are public
+#   1. without a token (or with a forged one) every kind of route answers 401; the pages are public.
+#      A valid token gets 403 on the built-in routes that aren't tenant-scoped (traces, logs)
 #   2. one tenant's connector changes leave another tenant's alone
 #   3. one tenant can't see, or cancel, another tenant's job
 #   4. a chat thread belongs to the token's tenant, whatever the client says, and the other can't read it
+# One tenant can't resume another tenant's suspended chat run: overlap-test.sh checks that, since it
+# already has a suspended run.
 # The unit tests cover every way a token can be wrong (src/auth) and every route without a token
 # (src/*/http/routes.test.ts); this checks the real server is wired the same way.
 . "$(dirname "$0")/lib.sh"
@@ -32,6 +35,9 @@ done
 expect_status 401 "GET /jobs-executor/state with a forged token" -H "Authorization: Bearer $FORGED" "$B/state"
 expect_status 200 "GET /jobs-ui (a public page with no data)" localhost:4111/jobs-ui
 expect_status 200 "GET /connectors-ui (a public page with no data)" localhost:4111/connectors-ui
+expect_status 403 "GET /api/observability/traces with a valid token (every tenant's traces)" -H "Authorization: Bearer $TOKEN" localhost:4111/api/observability/traces
+expect_status 403 "GET /api/logs with a valid token (every tenant's logs)" -H "Authorization: Bearer $TOKEN" localhost:4111/api/logs
+expect_status 200 "GET /api/agents with a valid token" -H "Authorization: Bearer $TOKEN" localhost:4111/api/agents
 
 echo "== 2. connectors: one tenant's changes leave the other's alone"
 setup_inbox "$EMAILS" "$LATENCY_MS"
