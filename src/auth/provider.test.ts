@@ -1,12 +1,17 @@
 // The provider as the Mastra server runs it: through the real Hono app, on a built-in route and a
 // custom one. Every way a token can be wrong is covered in token.test.ts.
 import { RequestContext } from '@mastra/core/request-context';
+import { Agent } from '@mastra/core/agent';
 import { registerApiRoute } from '@mastra/core/server';
 import { describe, expect, it } from 'vitest';
 import { tenantMayUse } from './provider';
 import { tenantContextEntries, tenantIdFrom } from './tenant';
 import { authedTestServer } from './testing';
 import { signTenantToken } from './token';
+
+// Never called: no test here runs the agent.
+const TEST_MODEL = 'groq/openai/gpt-oss-20b';
+const testAgent = () => new Agent({ id: 'agent', name: 'agent', instructions: 'Test agent.', model: TEST_MODEL });
 
 const whoami = registerApiRoute('/whoami', { method: 'GET', handler: async (c) => c.json({ tenantId: tenantIdFrom(c.get('requestContext')) }) });
 
@@ -31,10 +36,11 @@ describe('TenantJwtAuth on the Mastra server', () => {
     expect(await res.json()).toEqual({ tenantId: 'tenant-a' });
   });
 
-  it('lets a valid token through to the tenant-scoped built-in routes', async () => {
-    const call = await authedTestServer();
+  it('lets a valid token read and run the agent, and use its own memory', async () => {
+    const call = await authedTestServer([], { agents: { agent: testAgent() } });
     expect((await call('GET', '/api/agents', { tenant: 'tenant-a' })).status).toBe(200);
-    expect((await call('GET', '/api/memory/threads?resourceId=tenant-a', { tenant: 'tenant-a' })).status).not.toBe(403);
+    expect((await call('GET', '/api/agents/agent', { tenant: 'tenant-a' })).status).toBe(200);
+    expect((await call('GET', '/api/memory/status?agentId=agent', { tenant: 'tenant-a' })).status).toBe(200);
   });
 
   it("refuses a valid token with 403 on built-in routes that would show every tenant's data", async () => {
@@ -43,17 +49,52 @@ describe('TenantJwtAuth on the Mastra server', () => {
     expect((await call('GET', '/api/logs', { tenant: 'tenant-a' })).status).toBe(403);
     expect((await call('GET', '/api/workflows', { tenant: 'tenant-a' })).status).toBe(403);
   });
+
+  it('refuses a valid token with 403 on agent routes that change the agent every tenant shares', async () => {
+    const agent = testAgent();
+    const call = await authedTestServer([], { agents: { agent } });
+    const model = await call('POST', '/api/agents/agent/model', { tenant: 'tenant-b', body: { provider: 'openai', modelId: 'gpt-5' } });
+    expect(model.status).toBe(403);
+    expect((await call('POST', '/api/agents/agent/model/reset', { tenant: 'tenant-b' })).status).toBe(403);
+    expect((await call('POST', '/api/agents/agent/instructions/enhance', { tenant: 'tenant-b', body: { instructions: 'x', comment: 'y' } })).status).toBe(403);
+    expect((await call('POST', '/api/agents/agent/tools/t/execute', { tenant: 'tenant-b', body: {} })).status).toBe(403);
+    expect((await call('GET', '/api/agents/agent', { tenant: 'tenant-a' })).status).toBe(200);
+    expect((agent as any).model).toBe(TEST_MODEL);
+  });
+
+  it("protects and closes the built-in routes wherever the server mounts them (apiPrefix)", async () => {
+    const call = await authedTestServer([whoami], { apiPrefix: '/v1' });
+    // Mastra on its own protects only /api/*, so without the provider's own rule these would be open.
+    expect((await call('GET', '/v1/agents')).status).toBe(401);
+    expect((await call('GET', '/v1/logs', { tenant: 'tenant-a' })).status).toBe(403);
+    expect((await call('GET', '/v1/agents', { tenant: 'tenant-a' })).status).toBe(200);
+    expect((await call('GET', '/whoami', { tenant: 'tenant-a' })).status).toBe(200);
+  });
 });
 
 describe('tenantMayUse', () => {
-  it('allows the custom routes and the tenant-scoped built-in families, and nothing else under /api', () => {
-    expect(tenantMayUse('/jobs-executor/jobs')).toBe(true);
-    expect(tenantMayUse('/api/agents/agent/stream')).toBe(true);
-    expect(tenantMayUse('/api/memory/threads')).toBe(true);
-    expect(tenantMayUse('/api/observability/traces')).toBe(false);
-    expect(tenantMayUse('/api/logs')).toBe(false);
-    expect(tenantMayUse('/api')).toBe(false);
-    expect(tenantMayUse('/api/agentsx')).toBe(false);
+  it('allows the custom routes, memory, and reading and running agents, and nothing else built in', () => {
+    expect(tenantMayUse('POST', '/jobs-executor/jobs')).toBe(true);
+    expect(tenantMayUse('GET', '/api/agents')).toBe(true);
+    expect(tenantMayUse('GET', '/api/agents/agent')).toBe(true);
+    for (const run of ['generate', 'stream', 'resume-stream']) expect(tenantMayUse('POST', `/api/agents/agent/${run}`)).toBe(true);
+    expect(tenantMayUse('GET', '/api/memory/threads')).toBe(true);
+    expect(tenantMayUse('POST', '/api/memory/threads')).toBe(true);
+
+    expect(tenantMayUse('POST', '/api/agents/agent/model')).toBe(false);
+    expect(tenantMayUse('POST', '/api/agents/agent/models/reorder')).toBe(false);
+    expect(tenantMayUse('POST', '/api/agents/agent/instructions/enhance')).toBe(false);
+    expect(tenantMayUse('GET', '/api/agents/agent/stream')).toBe(false);
+    expect(tenantMayUse('GET', '/api/observability/traces')).toBe(false);
+    expect(tenantMayUse('GET', '/api/logs')).toBe(false);
+    expect(tenantMayUse('GET', '/api')).toBe(false);
+    expect(tenantMayUse('GET', '/api/agentsx')).toBe(false);
+    expect(tenantMayUse('GET', '/api/memoryx')).toBe(false);
+  });
+
+  it('uses the given apiPrefix', () => {
+    expect(tenantMayUse('GET', '/v1/logs', '/v1')).toBe(false);
+    expect(tenantMayUse('GET', '/api/logs', '/v1')).toBe(true);
   });
 });
 

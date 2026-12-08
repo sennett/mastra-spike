@@ -19,12 +19,15 @@ import { createChatDb, pgToolCallLedger } from './persistence';
 import { createChatJobTools } from './tools/job-tools';
 
 const connectionString = databaseUrl();
+// Where Mastra mounts its built-in routes. The auth provider needs it to tell them from ours.
+const apiPrefix = '/api';
 
 export const mastra = new Mastra({
   agents: { agent: createChatAgent(createChatJobTools(pgToolCallLedger(createChatDb()))) },
   server: {
     // Throws at startup if AUTH_JWT_SECRET isn't set.
-    auth: tenantAuthFromEnv(),
+    apiPrefix,
+    auth: tenantAuthFromEnv({ apiPrefix }),
     apiRoutes: [...createJobExecutorRoutes(), ...createConnectorRoutes()],
   },
   // On boot, re-drive chat turns a previous process left mid-run.

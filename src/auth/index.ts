@@ -15,4 +15,6 @@ export { signTenantToken, type TenantPrincipal } from './token';
 export { PAGE_AUTH_SCRIPT } from './ui';
 
 // The provider for this server, with the secret from AUTH_JWT_SECRET. Throws if it isn't set.
-export const tenantAuthFromEnv = () => new TenantJwtAuth({ secret: secretFromEnv() });
+// Pass the server's apiPrefix if it sets one, so the provider knows which routes are built in.
+export const tenantAuthFromEnv = (options: { apiPrefix?: string } = {}) =>
+  new TenantJwtAuth({ secret: secretFromEnv(), ...options });
