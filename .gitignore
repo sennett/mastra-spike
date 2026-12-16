@@ -13,3 +13,4 @@ src/*/public/
 *.duckdb
 *.duckdb.wal
 .spike/
+.idea/
